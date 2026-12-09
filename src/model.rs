@@ -1,0 +1,389 @@
+use chrono::{Local, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+use zeroize::Zeroize;
+
+use crate::browser::BrowserChoice;
+
+pub const DEFAULT_CATEGORIES: &[&str] = &["Personal", "Work", "Social", "Finance"];
+pub const RECYCLE_BIN_RETENTION_DAYS: i64 = 30;
+const SECONDS_PER_DAY: i64 = 86_400;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemeMode {
+    Dark,
+    Light,
+}
+
+impl Default for ThemeMode {
+    fn default() -> Self {
+        Self::Dark
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultSettings {
+    #[serde(default)]
+    pub theme: ThemeMode,
+    /// Inactivity timeout in minutes before auto-locking. 0 disables auto-lock.
+    #[serde(default = "default_auto_lock_minutes")]
+    pub auto_lock_minutes: u32,
+    /// Preferred browser for opening saved URLs.
+    #[serde(default)]
+    pub preferred_browser: BrowserChoice,
+}
+
+fn default_auto_lock_minutes() -> u32 {
+    5
+}
+
+impl Default for VaultSettings {
+    fn default() -> Self {
+        Self {
+            theme: ThemeMode::Dark,
+            auto_lock_minutes: default_auto_lock_minutes(),
+            preferred_browser: BrowserChoice::SystemDefault,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PasswordEntry {
+    pub id: String,
+    pub title: String,
+    pub username: String,
+    pub password: String,
+    pub url: String,
+    pub category: String,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub favorite: bool,
+    pub created_at: String,
+    pub updated_at: String,
+    /// Unix timestamp (UTC seconds) when moved to Recycle Bin; `None` if active.
+    #[serde(default)]
+    pub deleted_at: Option<i64>,
+}
+
+impl Zeroize for PasswordEntry {
+    fn zeroize(&mut self) {
+        self.id.zeroize();
+        self.title.zeroize();
+        self.username.zeroize();
+        self.password.zeroize();
+        self.url.zeroize();
+        self.category.zeroize();
+        self.notes.zeroize();
+        self.favorite = false;
+        self.created_at.zeroize();
+        self.updated_at.zeroize();
+        self.deleted_at = None;
+    }
+}
+
+impl PasswordEntry {
+    pub fn new(
+        title: String,
+        username: String,
+        password: String,
+        url: String,
+        category: String,
+        notes: String,
+        favorite: bool,
+    ) -> Self {
+        let now = current_timestamp();
+        Self {
+            id: Uuid::new_v4().to_string(),
+            title,
+            username,
+            password,
+            url,
+            category,
+            notes,
+            favorite,
+            created_at: now.clone(),
+            updated_at: now,
+            deleted_at: None,
+        }
+    }
+
+    pub fn touch(&mut self) {
+        self.updated_at = current_timestamp();
+    }
+
+    pub fn is_deleted(&self) -> bool {
+        self.deleted_at.is_some()
+    }
+
+    /// Days remaining before permanent automatic deletion (0..=30).
+    pub fn days_until_purge(&self, now_ts: i64) -> i64 {
+        let Some(del_ts) = self.deleted_at else {
+            return RECYCLE_BIN_RETENTION_DAYS;
+        };
+        let elapsed_secs = (now_ts - del_ts).max(0);
+        let remaining_secs = (RECYCLE_BIN_RETENTION_DAYS * SECONDS_PER_DAY) - elapsed_secs;
+        if remaining_secs <= 0 {
+            0
+        } else {
+            (remaining_secs + SECONDS_PER_DAY - 1) / SECONDS_PER_DAY
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultData {
+    #[serde(default = "default_version")]
+    pub version: u32,
+    #[serde(default = "default_categories")]
+    pub categories: Vec<String>,
+    #[serde(default)]
+    pub entries: Vec<PasswordEntry>,
+    #[serde(default)]
+    pub settings: VaultSettings,
+}
+
+fn default_version() -> u32 {
+    1
+}
+
+pub fn default_categories() -> Vec<String> {
+    DEFAULT_CATEGORIES.iter().map(|s| (*s).to_string()).collect()
+}
+
+impl Default for VaultData {
+    fn default() -> Self {
+        Self {
+            version: default_version(),
+            categories: default_categories(),
+            entries: Vec::new(),
+            settings: VaultSettings::default(),
+        }
+    }
+}
+
+impl Zeroize for VaultData {
+    fn zeroize(&mut self) {
+        for entry in &mut self.entries {
+            entry.zeroize();
+        }
+        self.entries.clear();
+        for cat in &mut self.categories {
+            cat.zeroize();
+        }
+        self.categories.clear();
+    }
+}
+
+impl Drop for VaultData {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl VaultData {
+    /// Ensures at least one default category exists and every entry's category is listed.
+    pub fn normalize(&mut self) {
+        if self.categories.is_empty() {
+            self.categories = default_categories();
+        }
+        let mut missing = Vec::new();
+        for entry in &self.entries {
+            if !entry.category.is_empty()
+                && !self
+                    .categories
+                    .iter()
+                    .any(|c| c.eq_ignore_ascii_case(&entry.category))
+                && !missing
+                    .iter()
+                    .any(|c: &String| c.eq_ignore_ascii_case(&entry.category))
+            {
+                missing.push(entry.category.clone());
+            }
+        }
+        self.categories.extend(missing);
+    }
+
+    pub fn add_category(&mut self, name: &str) -> Result<String, String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("Category name cannot be empty.".to_string());
+        }
+        if trimmed.len() > 40 {
+            return Err("Category name must be 40 characters or fewer.".to_string());
+        }
+        if self
+            .categories
+            .iter()
+            .any(|c| c.eq_ignore_ascii_case(trimmed))
+        {
+            return Err(format!("Category '{trimmed}' already exists."));
+        }
+        let created = trimmed.to_string();
+        self.categories.push(created.clone());
+        Ok(created)
+    }
+
+    /// Removes a custom category and moves its entries to the fallback category.
+    pub fn remove_category(&mut self, name: &str) -> Result<(), String> {
+        if DEFAULT_CATEGORIES
+            .iter()
+            .any(|d| d.eq_ignore_ascii_case(name))
+        {
+            return Err("Default categories cannot be deleted.".to_string());
+        }
+        let Some(pos) = self
+            .categories
+            .iter()
+            .position(|c| c.eq_ignore_ascii_case(name))
+        else {
+            return Err("Category not found.".to_string());
+        };
+        self.categories.remove(pos);
+        let fallback = self
+            .categories
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "Personal".to_string());
+        for entry in &mut self.entries {
+            if entry.category.eq_ignore_ascii_case(name) {
+                entry.category = fallback.clone();
+                entry.touch();
+            }
+        }
+        Ok(())
+    }
+
+    pub fn move_to_trash(&mut self, id: &str) -> bool {
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id && !e.is_deleted()) {
+            entry.deleted_at = Some(Utc::now().timestamp());
+            entry.favorite = false;
+            entry.touch();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn restore_from_trash(&mut self, id: &str) -> bool {
+        let fallback = self
+            .categories
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "Personal".to_string());
+        let valid_categories = self.categories.clone();
+
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id && e.is_deleted()) {
+            entry.deleted_at = None;
+            if !valid_categories
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case(&entry.category))
+            {
+                entry.category = fallback;
+            }
+            entry.touch();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn permanently_delete(&mut self, id: &str) -> bool {
+        if let Some(pos) = self.entries.iter().position(|e| e.id == id) {
+            let mut removed = self.entries.remove(pos);
+            removed.zeroize();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn empty_trash(&mut self) -> usize {
+        let mut removed_count = 0usize;
+        let mut i = 0;
+        while i < self.entries.len() {
+            if self.entries[i].is_deleted() {
+                let mut removed = self.entries.remove(i);
+                removed.zeroize();
+                removed_count += 1;
+            } else {
+                i += 1;
+            }
+        }
+        removed_count
+    }
+
+    /// Permanently removes entries that have spent 30+ days in the Recycle Bin.
+    pub fn purge_expired_trash(&mut self) -> usize {
+        self.purge_expired_trash_at(Utc::now().timestamp())
+    }
+
+    pub fn purge_expired_trash_at(&mut self, now_ts: i64) -> usize {
+        let cutoff = RECYCLE_BIN_RETENTION_DAYS * SECONDS_PER_DAY;
+        let mut purged = 0usize;
+        let mut i = 0;
+        while i < self.entries.len() {
+            let expired = self.entries[i]
+                .deleted_at
+                .is_some_and(|del_ts| now_ts - del_ts >= cutoff);
+            if expired {
+                let mut removed = self.entries.remove(i);
+                removed.zeroize();
+                purged += 1;
+            } else {
+                i += 1;
+            }
+        }
+        purged
+    }
+}
+
+pub fn current_timestamp() -> String {
+    Local::now().format("%Y-%m-%d %H:%M").to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recycle_bin_retains_29_days_and_purges_after_30_days() {
+        let mut vault = VaultData::default();
+        let mut fresh = PasswordEntry::new(
+            "Recent".into(),
+            "u1".into(),
+            "p1".into(),
+            "".into(),
+            "Personal".into(),
+            "".into(),
+            true,
+        );
+        let mut old = PasswordEntry::new(
+            "Expired".into(),
+            "u2".into(),
+            "p2".into(),
+            "".into(),
+            "Personal".into(),
+            "".into(),
+            false,
+        );
+        let base_now = 1_800_000_000i64;
+        fresh.deleted_at = Some(base_now - 29 * SECONDS_PER_DAY);
+        old.deleted_at = Some(base_now - 30 * SECONDS_PER_DAY - 1);
+
+        let fresh_id = fresh.id.clone();
+        vault.entries.push(fresh);
+        vault.entries.push(old);
+
+        assert_eq!(vault.entries[0].days_until_purge(base_now), 1);
+        assert_eq!(vault.entries[1].days_until_purge(base_now), 0);
+
+        let purged = vault.purge_expired_trash_at(base_now);
+        assert_eq!(purged, 1);
+        assert_eq!(vault.entries.len(), 1);
+        assert_eq!(vault.entries[0].id, fresh_id);
+
+        assert!(vault.restore_from_trash(&fresh_id));
+        assert!(!vault.entries[0].is_deleted());
+    }
+}
