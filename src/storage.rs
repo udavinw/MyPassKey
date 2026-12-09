@@ -120,10 +120,28 @@ pub fn save_app_config(cfg: &AppConfig) {
     }
 }
 
+/// Resolves the default user-writable vault directory (`%APPDATA%\RustVault` on Windows).
+fn default_user_vault_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("APPDATA").map(|dir| PathBuf::from(dir).join("RustVault"))
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME").map(|dir| {
+            PathBuf::from(dir)
+                .join(".local")
+                .join("share")
+                .join("rustvault")
+        })
+    }
+}
+
 /// Resolves the initial vault path:
 /// 1. User's previously selected custom path (from `AppConfig`), if set.
-/// 2. Legacy `vault.enc` next to the executable if it already exists.
-/// 3. Default `vault.rvault` next to the executable.
+/// 2. Existing portable `vault.rvault` or legacy `vault.enc` next to the executable.
+/// 3. User-writable application data folder (`%APPDATA%\RustVault\vault.rvault`) so
+///    installations in read-only directories like `Program Files` always work out of the box.
 pub fn resolve_initial_vault_path(cfg: &AppConfig) -> PathBuf {
     if let Some(saved) = &cfg.vault_path {
         let trimmed = saved.trim();
@@ -132,17 +150,26 @@ pub fn resolve_initial_vault_path(cfg: &AppConfig) -> PathBuf {
         }
     }
 
-    let base_dir = std::env::current_exe()
+    let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))
         .unwrap_or_else(|| PathBuf::from("."));
 
-    let legacy = base_dir.join(VAULT_LEGACY_FILENAME);
+    let portable_v2 = exe_dir.join(VAULT_DEFAULT_FILENAME);
+    if portable_v2.exists() {
+        return portable_v2;
+    }
+
+    let legacy = exe_dir.join(VAULT_LEGACY_FILENAME);
     if legacy.exists() {
         return legacy;
     }
 
-    base_dir.join(VAULT_DEFAULT_FILENAME)
+    if let Some(user_dir) = default_user_vault_dir() {
+        return user_dir.join(VAULT_DEFAULT_FILENAME);
+    }
+
+    portable_v2
 }
 
 pub fn create_new_vault(path: &Path, master_password: &str) -> Result<UnlockedSession, VaultError> {

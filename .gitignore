@@ -1,4 +1,7 @@
 /target
-vault.enc
-vault.enc.tmp
-Cargo.lock
+/dist
+*.rvault
+*.rvbackup
+*.enc
+*.tmp
+rustvault.config.json
