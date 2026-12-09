@@ -1,17 +1,14 @@
+//! Native desktop entrypoint for **RustVault**.
+
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod app;
-mod browser;
-mod crypto;
 mod icons;
-mod model;
-mod password_gen;
-mod storage;
 mod theme;
+mod ui;
 
 use std::sync::Arc;
 
-use app::PasswordManagerApp;
+use ui::PasswordManagerApp;
 
 fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()

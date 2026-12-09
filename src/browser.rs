@@ -1,10 +1,37 @@
-use std::path::PathBuf;
+//! Cross-platform browser detection and URL launching in the user's selected browser.
+
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BrowserError {
+    EmptyUrl,
+    EmptyCustomPath,
+    NotInstalled(String),
+    LaunchFailed(String),
+}
+
+impl std::fmt::Display for BrowserError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EmptyUrl => write!(f, "URL is empty."),
+            Self::EmptyCustomPath => write!(f, "Custom browser executable path is empty."),
+            Self::NotInstalled(name) => write!(
+                f,
+                "{name} was not found on this PC. Choose another browser in the toolbar or Settings."
+            ),
+            Self::LaunchFailed(msg) => write!(f, "{msg}"),
+        }
+    }
+}
+
+impl std::error::Error for BrowserError {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum BrowserChoice {
+    #[default]
     SystemDefault,
     Chrome,
     Edge,
@@ -15,24 +42,18 @@ pub enum BrowserChoice {
     Custom(String),
 }
 
-impl Default for BrowserChoice {
-    fn default() -> Self {
-        Self::SystemDefault
-    }
-}
-
 impl BrowserChoice {
     pub fn label(&self) -> String {
         match self {
-            Self::SystemDefault => "System Default".to_string(),
-            Self::Chrome => "Google Chrome".to_string(),
-            Self::Edge => "Microsoft Edge".to_string(),
-            Self::Firefox => "Mozilla Firefox".to_string(),
-            Self::Brave => "Brave".to_string(),
-            Self::Opera => "Opera".to_string(),
-            Self::Vivaldi => "Vivaldi".to_string(),
+            Self::SystemDefault => "System Default".to_owned(),
+            Self::Chrome => "Google Chrome".to_owned(),
+            Self::Edge => "Microsoft Edge".to_owned(),
+            Self::Firefox => "Mozilla Firefox".to_owned(),
+            Self::Brave => "Brave".to_owned(),
+            Self::Opera => "Opera".to_owned(),
+            Self::Vivaldi => "Vivaldi".to_owned(),
             Self::Custom(path) => {
-                let name = std::path::Path::new(path)
+                let name = Path::new(path)
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .filter(|s| !s.is_empty())
@@ -44,19 +65,19 @@ impl BrowserChoice {
 
     pub fn short_label(&self) -> String {
         match self {
-            Self::SystemDefault => "Default".to_string(),
-            Self::Chrome => "Chrome".to_string(),
-            Self::Edge => "Edge".to_string(),
-            Self::Firefox => "Firefox".to_string(),
-            Self::Brave => "Brave".to_string(),
-            Self::Opera => "Opera".to_string(),
-            Self::Vivaldi => "Vivaldi".to_string(),
-            Self::Custom(path) => PathBuf::from(path)
+            Self::SystemDefault => "Default".to_owned(),
+            Self::Chrome => "Chrome".to_owned(),
+            Self::Edge => "Edge".to_owned(),
+            Self::Firefox => "Firefox".to_owned(),
+            Self::Brave => "Brave".to_owned(),
+            Self::Opera => "Opera".to_owned(),
+            Self::Vivaldi => "Vivaldi".to_owned(),
+            Self::Custom(path) => Path::new(path)
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .filter(|s| !s.is_empty())
                 .unwrap_or("Custom")
-                .to_string(),
+                .to_owned(),
         }
     }
 }
@@ -80,48 +101,48 @@ pub fn detect_installed_browsers() -> Vec<BrowserChoice> {
     list
 }
 
-/// Normalizes a URL string (prepending `https://` if no scheme is present) and opens it
-/// in the selected browser.
-pub fn open_url_in_browser(raw_url: &str, choice: &BrowserChoice) -> Result<(), String> {
+/// Normalizes a URL string (prepending `https://` if missing) and opens it in `choice`.
+pub fn open_url_in_browser(raw_url: &str, choice: &BrowserChoice) -> Result<(), BrowserError> {
     let trimmed = raw_url.trim();
     if trimmed.is_empty() {
-        return Err("URL is empty.".to_string());
+        return Err(BrowserError::EmptyUrl);
     }
 
     let url = if trimmed.contains("://") {
-        trimmed.to_string()
+        trimmed.to_owned()
     } else {
         format!("https://{trimmed}")
     };
 
     match choice {
-        BrowserChoice::SystemDefault => {
-            open::that(&url).map_err(|e| format!("Could not open URL: {e}"))
-        }
+        BrowserChoice::SystemDefault => open::that(&url)
+            .map_err(|e| BrowserError::LaunchFailed(format!("Could not open URL: {e}"))),
         BrowserChoice::Custom(custom_path) => {
             let exe = custom_path.trim().trim_matches('"');
             if exe.is_empty() {
-                return Err("Custom browser executable path is empty.".to_string());
+                return Err(BrowserError::EmptyCustomPath);
             }
             Command::new(exe)
                 .arg(&url)
                 .spawn()
                 .map(|_| ())
-                .map_err(|e| format!("Failed to launch custom browser '{exe}': {e}"))
+                .map_err(|e| {
+                    BrowserError::LaunchFailed(format!(
+                        "Failed to launch custom browser '{exe}': {e}"
+                    ))
+                })
         }
         named => {
-            if let Some(exe) = find_browser_executable(named) {
-                Command::new(&exe)
-                    .arg(&url)
-                    .spawn()
-                    .map(|_| ())
-                    .map_err(|e| format!("Failed to launch {}: {e}", named.label()))
-            } else {
-                Err(format!(
-                    "{} was not found on this PC. Choose another browser in the toolbar or Settings.",
-                    named.label()
-                ))
-            }
+            let Some(exe) = find_browser_executable(named) else {
+                return Err(BrowserError::NotInstalled(named.label()));
+            };
+            Command::new(&exe)
+                .arg(&url)
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| {
+                    BrowserError::LaunchFailed(format!("Failed to launch {}: {e}", named.label()))
+                })
         }
     }
 }
@@ -130,8 +151,8 @@ pub fn find_browser_executable(choice: &BrowserChoice) -> Option<PathBuf> {
     #[cfg(windows)]
     {
         let pf = std::env::var("PROGRAMFILES").unwrap_or_else(|_| r"C:\Program Files".into());
-        let pf86 = std::env::var("PROGRAMFILES(X86)")
-            .unwrap_or_else(|_| r"C:\Program Files (x86)".into());
+        let pf86 =
+            std::env::var("PROGRAMFILES(X86)").unwrap_or_else(|_| r"C:\Program Files (x86)".into());
         let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
 
         let candidates: Vec<PathBuf> = match choice {

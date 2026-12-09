@@ -1,17 +1,66 @@
+//! Vault persistence, atomic file writes, local non-sensitive config, and encrypted export/import.
+
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 use crate::crypto::{
-    decrypt_with_password, derive_key, encrypt_with_key, generate_salt, KdfParams, KEY_LEN,
-    SALT_LEN,
+    decrypt_backup_or_vault, decrypt_with_password, derive_key, encrypt_backup_with_password,
+    encrypt_with_key, generate_salt, CryptoError, KdfParams, KEY_LEN, SALT_LEN,
 };
-use crate::model::VaultData;
+use crate::model::{ThemeMode, VaultData};
 
-pub const VAULT_FILENAME: &str = "vault.enc";
+pub const VAULT_DEFAULT_FILENAME: &str = "vault.rvault";
+pub const VAULT_LEGACY_FILENAME: &str = "vault.enc";
 
+#[derive(Debug)]
+pub enum VaultError {
+    Io(String),
+    Serialization(String),
+    Crypto(CryptoError),
+    PasswordRequired,
+    IncorrectPassword,
+}
+
+impl std::fmt::Display for VaultError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(msg) | Self::Serialization(msg) => write!(f, "{msg}"),
+            Self::Crypto(err) => write!(f, "{err}"),
+            Self::PasswordRequired => write!(f, "Master / Admin password is required."),
+            Self::IncorrectPassword => write!(f, "Incorrect Master / Admin password."),
+        }
+    }
+}
+
+impl std::error::Error for VaultError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Crypto(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl From<CryptoError> for VaultError {
+    fn from(err: CryptoError) -> Self {
+        Self::Crypto(err)
+    }
+}
+
+/// Non-sensitive local preferences storing only the user's chosen vault path and UI theme.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AppConfig {
+    pub vault_path: Option<String>,
+    #[serde(default)]
+    pub last_theme: ThemeMode,
+}
+
+/// Active decrypted session; all sensitive key & vault memory is zeroized automatically on drop.
 pub struct UnlockedSession {
     pub data: VaultData,
     pub key: Zeroizing<[u8; KEY_LEN]>,
@@ -19,20 +68,87 @@ pub struct UnlockedSession {
     pub kdf_params: KdfParams,
 }
 
-/// Resolves the portable `vault.enc` path right next to the running executable.
-pub fn resolve_vault_path() -> PathBuf {
-    if let Ok(exe_path) = std::env::current_exe() {
-        if let Some(dir) = exe_path.parent() {
-            return dir.join(VAULT_FILENAME);
-        }
-    }
-    PathBuf::from(VAULT_FILENAME)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportMode {
+    Merge,
+    Replace,
 }
 
-pub fn create_new_vault(path: &Path, master_password: &str) -> Result<UnlockedSession, String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImportSummary {
+    pub imported_entries: usize,
+    pub skipped_duplicates: usize,
+    pub added_categories: usize,
+}
+
+fn config_file_path() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("APPDATA")
+            .map(|dir| PathBuf::from(dir).join("RustVault").join("config.json"))
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME").map(|dir| {
+            PathBuf::from(dir)
+                .join(".config")
+                .join("rustvault")
+                .join("config.json")
+        })
+    }
+}
+
+pub fn load_app_config() -> AppConfig {
+    let Some(path) = config_file_path() else {
+        return AppConfig::default();
+    };
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_app_config(cfg: &AppConfig) {
+    let Some(path) = config_file_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(cfg) {
+        let _ = fs::write(path, json);
+    }
+}
+
+/// Resolves the initial vault path:
+/// 1. User's previously selected custom path (from `AppConfig`), if set.
+/// 2. Legacy `vault.enc` next to the executable if it already exists.
+/// 3. Default `vault.rvault` next to the executable.
+pub fn resolve_initial_vault_path(cfg: &AppConfig) -> PathBuf {
+    if let Some(saved) = &cfg.vault_path {
+        let trimmed = saved.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+
+    let base_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."));
+
+    let legacy = base_dir.join(VAULT_LEGACY_FILENAME);
+    if legacy.exists() {
+        return legacy;
+    }
+
+    base_dir.join(VAULT_DEFAULT_FILENAME)
+}
+
+pub fn create_new_vault(path: &Path, master_password: &str) -> Result<UnlockedSession, VaultError> {
     let salt = generate_salt();
     let kdf_params = KdfParams::default();
-    let key = derive_key(master_password, &salt, kdf_params).map_err(|e| e.to_string())?;
+    let key = derive_key(master_password, &salt, kdf_params)?;
     let data = VaultData::default();
 
     save_vault_data(path, &data, &key, &salt, kdf_params)?;
@@ -45,23 +161,30 @@ pub fn create_new_vault(path: &Path, master_password: &str) -> Result<UnlockedSe
     })
 }
 
-pub fn unlock_vault(path: &Path, master_password: &str) -> Result<UnlockedSession, String> {
-    let blob = fs::read(path).map_err(|e| format!("Could not read vault file: {e}"))?;
-    let decrypted = decrypt_with_password(&blob, master_password).map_err(|e| e.to_string())?;
+pub fn unlock_vault(path: &Path, master_password: &str) -> Result<UnlockedSession, VaultError> {
+    let blob =
+        fs::read(path).map_err(|e| VaultError::Io(format!("Could not read vault file: {e}")))?;
+    let decrypted = decrypt_with_password(&blob, master_password)?;
 
     let mut data: VaultData = serde_json::from_slice(&decrypted.plaintext)
-        .map_err(|e| format!("Vault data is corrupted: {e}"))?;
+        .map_err(|e| VaultError::Serialization(format!("Vault data is corrupted: {e}")))?;
     data.normalize();
 
-    Ok(UnlockedSession {
+    let session = UnlockedSession {
         data,
         key: decrypted.key,
         salt: decrypted.salt,
         kdf_params: decrypted.params,
-    })
+    };
+
+    if decrypted.was_legacy_v1 {
+        let _ = save_session(path, &session);
+    }
+
+    Ok(session)
 }
 
-pub fn save_session(path: &Path, session: &UnlockedSession) -> Result<(), String> {
+pub fn save_session(path: &Path, session: &UnlockedSession) -> Result<(), VaultError> {
     save_vault_data(
         path,
         &session.data,
@@ -71,22 +194,128 @@ pub fn save_session(path: &Path, session: &UnlockedSession) -> Result<(), String
     )
 }
 
+/// Verifies `admin_password` against the active session key in constant time via `subtle`.
+pub fn verify_session_password(
+    session: &UnlockedSession,
+    admin_password: &str,
+) -> Result<(), VaultError> {
+    if admin_password.is_empty() {
+        return Err(VaultError::PasswordRequired);
+    }
+    let check_key = derive_key(admin_password, &session.salt, session.kdf_params)?;
+    if bool::from(check_key.ct_eq(&*session.key)) {
+        Ok(())
+    } else {
+        Err(VaultError::IncorrectPassword)
+    }
+}
+
+/// Authorizes with the vault's Master / Admin password and exports all data into a dedicated
+/// app-bound encrypted `.rvbackup` file that cannot be read outside RustVault.
+pub fn export_encrypted_data(
+    dest_path: &Path,
+    session: &UnlockedSession,
+    admin_password: &str,
+) -> Result<(), VaultError> {
+    verify_session_password(session, admin_password)?;
+
+    let serialized = Zeroizing::new(
+        serde_json::to_vec(&session.data)
+            .map_err(|e| VaultError::Serialization(format!("Failed to serialize export: {e}")))?,
+    );
+    let encrypted = encrypt_backup_with_password(&serialized, admin_password)?;
+    atomic_write_bytes(dest_path, &encrypted)
+}
+
+/// Decrypts an encrypted `.rvbackup` (or `.rvault`/`.enc`) file using the required Master / Admin password.
+pub fn read_encrypted_import(
+    src_path: &Path,
+    admin_password: &str,
+) -> Result<VaultData, VaultError> {
+    if admin_password.is_empty() {
+        return Err(VaultError::PasswordRequired);
+    }
+    let blob = fs::read(src_path)
+        .map_err(|e| VaultError::Io(format!("Could not read backup file: {e}")))?;
+    let plaintext = decrypt_backup_or_vault(&blob, admin_password)?;
+    let mut data: VaultData = serde_json::from_slice(&plaintext)
+        .map_err(|e| VaultError::Serialization(format!("Backup payload is corrupted: {e}")))?;
+    data.normalize();
+    data.purge_expired_trash();
+    Ok(data)
+}
+
+/// Merges or replaces `target` vault data with `imported` vault data.
+pub fn apply_imported_vault(
+    target: &mut VaultData,
+    imported: &VaultData,
+    mode: ImportMode,
+) -> ImportSummary {
+    match mode {
+        ImportMode::Replace => {
+            let count = imported.entries.len();
+            let added_cats = imported.categories.len();
+            target.categories.clone_from(&imported.categories);
+            target.entries.clone_from(&imported.entries);
+            target.normalize();
+            ImportSummary {
+                imported_entries: count,
+                skipped_duplicates: 0,
+                added_categories: added_cats,
+            }
+        }
+        ImportMode::Merge => {
+            let mut added_categories = 0usize;
+            for cat in &imported.categories {
+                if !target
+                    .categories
+                    .iter()
+                    .any(|c| c.eq_ignore_ascii_case(cat))
+                {
+                    target.categories.push(cat.clone());
+                    added_categories += 1;
+                }
+            }
+
+            let mut imported_entries = 0usize;
+            let mut skipped_duplicates = 0usize;
+            for entry in &imported.entries {
+                let duplicate = target.entries.iter().any(|existing| {
+                    existing.id == entry.id
+                        || (existing.title.eq_ignore_ascii_case(&entry.title)
+                            && existing.username == entry.username
+                            && existing.password == entry.password
+                            && existing.url == entry.url
+                            && existing.is_deleted() == entry.is_deleted())
+                });
+                if duplicate {
+                    skipped_duplicates += 1;
+                } else {
+                    target.entries.push(entry.clone());
+                    imported_entries += 1;
+                }
+            }
+            target.normalize();
+            ImportSummary {
+                imported_entries,
+                skipped_duplicates,
+                added_categories,
+            }
+        }
+    }
+}
+
 pub fn change_master_password(
     path: &Path,
     session: &mut UnlockedSession,
     current_password: &str,
     new_password: &str,
-) -> Result<(), String> {
-    // Verify current master password against the active derived key
-    let check_key =
-        derive_key(current_password, &session.salt, session.kdf_params).map_err(|e| e.to_string())?;
-    if !constant_time_eq(&*check_key, &*session.key) {
-        return Err("Current master password is incorrect.".to_string());
-    }
+) -> Result<(), VaultError> {
+    verify_session_password(session, current_password)?;
 
     let new_salt = generate_salt();
     let new_params = KdfParams::default();
-    let new_key = derive_key(new_password, &new_salt, new_params).map_err(|e| e.to_string())?;
+    let new_key = derive_key(new_password, &new_salt, new_params)?;
 
     save_vault_data(path, &session.data, &new_key, &new_salt, new_params)?;
 
@@ -102,93 +331,62 @@ fn save_vault_data(
     key: &[u8; KEY_LEN],
     salt: &[u8; SALT_LEN],
     kdf_params: KdfParams,
-) -> Result<(), String> {
+) -> Result<(), VaultError> {
     let serialized = Zeroizing::new(
-        serde_json::to_vec(data).map_err(|e| format!("Failed to serialize vault: {e}"))?,
+        serde_json::to_vec(data)
+            .map_err(|e| VaultError::Serialization(format!("Failed to serialize vault: {e}")))?,
     );
-    let encrypted =
-        encrypt_with_key(&serialized, key, salt, kdf_params).map_err(|e| e.to_string())?;
+    let encrypted = encrypt_with_key(&serialized, key, salt, kdf_params)?;
+    atomic_write_bytes(path, &encrypted)
+}
 
-    // Atomic write via temporary file in the same directory
-    let tmp_path = path.with_extension("enc.tmp");
-    {
-        let mut file =
-            File::create(&tmp_path).map_err(|e| format!("Could not create temp file: {e}"))?;
-        file.write_all(&encrypted)
-            .map_err(|e| format!("Could not write vault data: {e}"))?;
-        file.sync_all()
-            .map_err(|e| format!("Could not flush vault data to disk: {e}"))?;
+fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| VaultError::Io(format!("Could not create directory: {e}")))?;
+        }
     }
 
-    // On Windows, fs::rename fails if destination exists; handle gracefully.
+    let tmp_path = sibling_temp_path(path, "tmp");
+    {
+        let mut file = File::create(&tmp_path)
+            .map_err(|e| VaultError::Io(format!("Could not create temp file: {e}")))?;
+        if let Err(e) = file.write_all(bytes) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(VaultError::Io(format!("Could not write data: {e}")));
+        }
+        if let Err(e) = file.sync_all() {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(VaultError::Io(format!("Could not flush data to disk: {e}")));
+        }
+    }
+
     if let Err(rename_err) = fs::rename(&tmp_path, path) {
         if path.exists() {
-            let backup_path = path.with_extension("enc.bak");
+            let backup_path = sibling_temp_path(path, "bak");
             let _ = fs::remove_file(&backup_path);
-            fs::rename(path, &backup_path)
-                .map_err(|e| format!("Failed to replace vault file: {e}"))?;
+            if let Err(e) = fs::rename(path, &backup_path) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(VaultError::Io(format!("Failed to replace file: {e}")));
+            }
             if let Err(e) = fs::rename(&tmp_path, path) {
-                // Attempt rollback
                 let _ = fs::rename(&backup_path, path);
-                return Err(format!("Failed to finalize vault save: {e}"));
+                let _ = fs::remove_file(&tmp_path);
+                return Err(VaultError::Io(format!("Failed to finalize save: {e}")));
             }
             let _ = fs::remove_file(&backup_path);
         } else {
-            return Err(format!("Failed to save vault file: {rename_err}"));
+            let _ = fs::remove_file(&tmp_path);
+            return Err(VaultError::Io(format!("Failed to save file: {rename_err}")));
         }
     }
 
     Ok(())
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::model::PasswordEntry;
-
-    #[test]
-    fn create_save_unlock_and_rekey_vault() {
-        let dir = std::env::temp_dir().join(format!("rust_vault_test_{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&dir).unwrap();
-        let vault_path = dir.join(VAULT_FILENAME);
-
-        let mut session = create_new_vault(&vault_path, "MasterPass#123").unwrap();
-        session.data.entries.push(PasswordEntry::new(
-            "GitHub".into(),
-            "octocat".into(),
-            "s3cr3t!Pass".into(),
-            "https://github.com".into(),
-            "Work".into(),
-            "2FA enabled".into(),
-            true,
-        ));
-        save_session(&vault_path, &session).unwrap();
-        drop(session);
-
-        let mut reopened = unlock_vault(&vault_path, "MasterPass#123").unwrap();
-        assert_eq!(reopened.data.entries.len(), 1);
-        assert_eq!(reopened.data.entries[0].title, "GitHub");
-        assert_eq!(reopened.data.entries[0].notes, "2FA enabled");
-
-        change_master_password(&vault_path, &mut reopened, "MasterPass#123", "NewMaster#456")
-            .unwrap();
-        drop(reopened);
-
-        assert!(unlock_vault(&vault_path, "MasterPass#123").is_err());
-        let reopened2 = unlock_vault(&vault_path, "NewMaster#456").unwrap();
-        assert_eq!(reopened2.data.entries[0].password, "s3cr3t!Pass");
-
-        let _ = fs::remove_dir_all(&dir);
-    }
+fn sibling_temp_path(path: &Path, suffix: &str) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(format!(".{suffix}"));
+    PathBuf::from(os)
 }

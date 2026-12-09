@@ -2,7 +2,16 @@
 name = "rust-vault"
 version = "0.1.0"
 edition = "2021"
-description = "A simple, secure portable desktop password manager in Rust"
+rust-version = "1.78"
+description = "A production-grade, secure desktop password manager in pure Rust"
+
+[lib]
+name = "rust_vault"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rust-vault"
+path = "src/main.rs"
 
 [dependencies]
 eframe = "0.31"
@@ -13,16 +22,40 @@ rand = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 zeroize = { version = "1", features = ["derive"] }
+subtle = "2"
 arboard = "3"
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
 open = "5"
+rfd = "0.15"
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 
+[lints.rust]
+unsafe_code = "forbid"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+manual_let_else = "warn"
+redundant_closure_for_method_calls = "warn"
+semicolon_if_nothing_returned = "warn"
+trivially_copy_pass_by_ref = "warn"
+explicit_iter_loop = "warn"
+inefficient_to_string = "warn"
+needless_pass_by_value = "warn"
+
 [profile.release]
 opt-level = 3
 lto = true
+codegen-units = 1
+panic = "abort"
 strip = true

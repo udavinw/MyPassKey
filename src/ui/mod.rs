@@ -1,0 +1,1506 @@
+//! Top-level application state, background workers, shortcuts, and lifecycle management.
+
+mod lock_screen;
+mod modals;
+mod sidebar;
+mod table;
+mod widgets;
+
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+use arboard::Clipboard;
+use egui::{
+    Align2, Color32, CornerRadius, FontId, Frame, Id, Key, Margin, Modifiers, RichText, Sense,
+    Stroke, Vec2,
+};
+use rust_vault::browser::{detect_installed_browsers, open_url_in_browser, BrowserChoice};
+use rust_vault::model::{PasswordEntry, ThemeMode, VaultData};
+use rust_vault::password_gen::{evaluate_strength, generate_password, GeneratorOptions};
+use rust_vault::storage::{
+    apply_imported_vault, change_master_password, create_new_vault, export_encrypted_data,
+    load_app_config, read_encrypted_import, resolve_initial_vault_path, save_app_config,
+    save_session, unlock_vault, AppConfig, ImportMode, UnlockedSession, VaultError,
+};
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::icons::load_logo_texture;
+use crate::theme::{apply_theme, configure_fonts, semibold_family, Palette};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum CategoryFilter {
+    All,
+    Favorites,
+    Category(String),
+    RecycleBin,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SortColumn {
+    Title,
+    Username,
+    Password,
+    Url,
+    Notes,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ToastKind {
+    Success,
+    Info,
+    Error,
+}
+
+pub(super) struct Toast {
+    message: String,
+    kind: ToastKind,
+    expires_at: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AuthTaskKind {
+    Unlock,
+    Create,
+}
+
+pub(super) struct PendingAuthTask {
+    kind: AuthTaskKind,
+    rx: Receiver<Result<UnlockedSession, VaultError>>,
+}
+
+pub(super) struct PendingRekeyTask {
+    rx: Receiver<Result<UnlockedSession, VaultError>>,
+}
+
+pub(super) struct PendingExportTask {
+    rx: Receiver<Result<(), VaultError>>,
+}
+
+pub(super) struct PendingImportTask {
+    mode: ImportMode,
+    rx: Receiver<Result<VaultData, VaultError>>,
+}
+
+pub(super) struct SplashState {
+    pub(super) started_at: Instant,
+    pub(super) checked_vault: bool,
+}
+
+#[derive(Default)]
+pub(super) struct EntryForm {
+    pub(super) editing_id: Option<String>,
+    pub(super) title: String,
+    pub(super) username: String,
+    pub(super) password: String,
+    pub(super) url: String,
+    pub(super) category: String,
+    pub(super) notes: String,
+    pub(super) favorite: bool,
+    pub(super) show_password: bool,
+    pub(super) show_inline_generator: bool,
+    pub(super) error: Option<String>,
+    pub(super) needs_title_focus: bool,
+}
+
+impl EntryForm {
+    pub(super) fn clear_secure(&mut self) {
+        self.title.zeroize();
+        self.username.zeroize();
+        self.password.zeroize();
+        self.url.zeroize();
+        self.category.zeroize();
+        self.notes.zeroize();
+        self.editing_id = None;
+        self.favorite = false;
+        self.show_password = false;
+        self.show_inline_generator = false;
+        self.error = None;
+        self.needs_title_focus = false;
+    }
+
+    pub(super) fn from_entry(entry: &PasswordEntry) -> Self {
+        Self {
+            editing_id: Some(entry.id.clone()),
+            title: entry.title.clone(),
+            username: entry.username.clone(),
+            password: entry.password.clone(),
+            url: entry.url.clone(),
+            category: entry.category.clone(),
+            notes: entry.notes.clone(),
+            favorite: entry.favorite,
+            show_password: false,
+            show_inline_generator: false,
+            error: None,
+            needs_title_focus: false,
+        }
+    }
+
+    pub(super) fn new_with_category(category: String) -> Self {
+        Self {
+            category,
+            needs_title_focus: true,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ChangePasswordForm {
+    pub(super) current: String,
+    pub(super) new_pass: String,
+    pub(super) confirm: String,
+    pub(super) show_passwords: bool,
+    pub(super) error: Option<String>,
+}
+
+impl ChangePasswordForm {
+    pub(super) fn clear_secure(&mut self) {
+        self.current.zeroize();
+        self.new_pass.zeroize();
+        self.confirm.zeroize();
+        self.show_passwords = false;
+        self.error = None;
+    }
+}
+
+pub(super) struct ExportModalState {
+    pub(super) dest_path: PathBuf,
+    pub(super) admin_password: String,
+    pub(super) show_password: bool,
+    pub(super) error: Option<String>,
+    pub(super) needs_focus: bool,
+}
+
+impl ExportModalState {
+    fn new(dest_path: PathBuf) -> Self {
+        Self {
+            dest_path,
+            admin_password: String::new(),
+            show_password: false,
+            error: None,
+            needs_focus: true,
+        }
+    }
+
+    fn clear_secure(&mut self) {
+        self.admin_password.zeroize();
+        self.show_password = false;
+        self.error = None;
+    }
+}
+
+pub(super) struct ImportModalState {
+    pub(super) src_path: PathBuf,
+    pub(super) admin_password: String,
+    pub(super) show_password: bool,
+    pub(super) mode: ImportMode,
+    pub(super) error: Option<String>,
+    pub(super) needs_focus: bool,
+}
+
+impl ImportModalState {
+    fn new(src_path: PathBuf) -> Self {
+        Self {
+            src_path,
+            admin_password: String::new(),
+            show_password: false,
+            mode: ImportMode::Merge,
+            error: None,
+            needs_focus: true,
+        }
+    }
+
+    fn clear_secure(&mut self) {
+        self.admin_password.zeroize();
+        self.show_password = false;
+        self.error = None;
+    }
+}
+
+pub struct PasswordManagerApp {
+    pub(super) vault_path: PathBuf,
+    pub(super) vault_exists: bool,
+    pub(super) session: Option<UnlockedSession>,
+
+    pub(super) theme_mode: ThemeMode,
+    applied_theme: Option<ThemeMode>,
+    palette: Palette,
+    pub(super) logo_tex: Option<egui::TextureHandle>,
+    pub(super) installed_browsers: Vec<BrowserChoice>,
+    pub(super) custom_browser_input: String,
+
+    pub(super) splash: Option<SplashState>,
+
+    pub(super) master_input: String,
+    pub(super) confirm_input: String,
+    pub(super) show_master_input: bool,
+    pub(super) auth_error: Option<String>,
+    pub(super) needs_master_focus: bool,
+    failed_unlock_attempts: u32,
+    pub(super) unlock_cooldown_until: Option<Instant>,
+    pub(super) pending_auth: Option<PendingAuthTask>,
+    pub(super) pending_rekey: Option<PendingRekeyTask>,
+    pub(super) pending_export: Option<PendingExportTask>,
+    pub(super) pending_import: Option<PendingImportTask>,
+
+    pub(super) filter: CategoryFilter,
+    pub(super) search_query: String,
+    pub(super) focus_search_requested: bool,
+    pub(super) search_dropdown_open: bool,
+    pub(super) search_highlight_idx: usize,
+    pub(super) search_bar_rect: Option<egui::Rect>,
+    pub(super) drawer_open: bool,
+    pub(super) sort_col: SortColumn,
+    pub(super) sort_asc: bool,
+    pub(super) selected_entry_id: Option<String>,
+    pub(super) reveal_preview_password: bool,
+    pub(super) confirm_delete_id: Option<String>,
+    pub(super) confirm_empty_bin: bool,
+
+    pub(super) adding_category: bool,
+    pub(super) needs_category_focus: bool,
+    pub(super) new_category_name: String,
+    pub(super) category_error: Option<String>,
+
+    pub(super) viewing_entry_id: Option<String>,
+    pub(super) editor_form: Option<EntryForm>,
+    pub(super) export_modal: Option<ExportModalState>,
+    pub(super) import_modal: Option<ImportModalState>,
+    pub(super) show_generator_modal: bool,
+    pub(super) generator_opts: GeneratorOptions,
+    pub(super) generated_preview: String,
+    pub(super) show_settings_modal: bool,
+    pub(super) change_pw_form: ChangePasswordForm,
+
+    pub(super) last_activity: Instant,
+    copied_secret_to_clipboard: bool,
+    clipboard_auto_clear: Option<(Zeroizing<String>, Instant)>,
+    recent_copy_key: Option<(String, Instant)>,
+    toast: Option<Toast>,
+}
+
+impl PasswordManagerApp {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        configure_fonts(&cc.egui_ctx);
+
+        let app_cfg = load_app_config();
+        let vault_path = resolve_initial_vault_path(&app_cfg);
+        let vault_exists = vault_path.exists();
+        let generator_opts = GeneratorOptions::default();
+        let generated_preview = generate_password(&generator_opts);
+        let theme_mode = app_cfg.last_theme;
+        let palette = apply_theme(&cc.egui_ctx, theme_mode);
+        let logo_tex = load_logo_texture(&cc.egui_ctx);
+        let installed_browsers = detect_installed_browsers();
+
+        Self {
+            vault_path,
+            vault_exists,
+            session: None,
+            theme_mode,
+            applied_theme: Some(theme_mode),
+            palette,
+            logo_tex,
+            installed_browsers,
+            custom_browser_input: String::new(),
+            splash: Some(SplashState {
+                started_at: Instant::now(),
+                checked_vault: false,
+            }),
+            master_input: String::new(),
+            confirm_input: String::new(),
+            show_master_input: false,
+            auth_error: None,
+            needs_master_focus: true,
+            failed_unlock_attempts: 0,
+            unlock_cooldown_until: None,
+            pending_auth: None,
+            pending_rekey: None,
+            pending_export: None,
+            pending_import: None,
+            filter: CategoryFilter::All,
+            search_query: String::new(),
+            focus_search_requested: false,
+            search_dropdown_open: false,
+            search_highlight_idx: 0,
+            search_bar_rect: None,
+            drawer_open: false,
+            sort_col: SortColumn::Title,
+            sort_asc: true,
+            selected_entry_id: None,
+            reveal_preview_password: false,
+            confirm_delete_id: None,
+            confirm_empty_bin: false,
+            adding_category: false,
+            needs_category_focus: false,
+            new_category_name: String::new(),
+            category_error: None,
+            viewing_entry_id: None,
+            editor_form: None,
+            export_modal: None,
+            import_modal: None,
+            show_generator_modal: false,
+            generator_opts,
+            generated_preview,
+            show_settings_modal: false,
+            change_pw_form: ChangePasswordForm::default(),
+            last_activity: Instant::now(),
+            copied_secret_to_clipboard: false,
+            clipboard_auto_clear: None,
+            recent_copy_key: None,
+            toast: None,
+        }
+    }
+
+    pub(super) fn persist_app_config(&self) {
+        let cfg = AppConfig {
+            vault_path: Some(self.vault_path.to_string_lossy().into_owned()),
+            last_theme: self.theme_mode,
+        };
+        save_app_config(&cfg);
+    }
+
+    fn set_active_vault_path(&mut self, new_path: PathBuf) {
+        self.vault_path = new_path;
+        self.vault_exists = self.vault_path.exists();
+        self.auth_error = None;
+        self.failed_unlock_attempts = 0;
+        self.unlock_cooldown_until = None;
+        self.master_input.zeroize();
+        self.confirm_input.zeroize();
+        self.needs_master_focus = true;
+        self.persist_app_config();
+    }
+
+    pub(super) fn pick_open_existing_vault(&mut self) {
+        let mut dlg = rfd::FileDialog::new()
+            .set_title("Open Encrypted Vault")
+            .add_filter("RustVault Files", &["rvault", "enc"])
+            .add_filter("All Files", &["*"]);
+        if let Some(parent) = self.vault_path.parent() {
+            if parent.exists() {
+                dlg = dlg.set_directory(parent);
+            }
+        }
+        if let Some(chosen) = dlg.pick_file() {
+            self.set_active_vault_path(chosen);
+            self.show_toast("Vault selected", ToastKind::Info);
+        }
+    }
+
+    pub(super) fn pick_new_vault_location(&mut self) {
+        let mut dlg = rfd::FileDialog::new()
+            .set_title("Choose Location for New Vault")
+            .set_file_name("vault.rvault")
+            .add_filter("RustVault Encrypted File", &["rvault"]);
+        if let Some(parent) = self.vault_path.parent() {
+            if parent.exists() {
+                dlg = dlg.set_directory(parent);
+            }
+        }
+        if let Some(chosen) = dlg.save_file() {
+            self.set_active_vault_path(chosen);
+            self.show_toast("Vault location updated", ToastKind::Info);
+        }
+    }
+
+    pub(super) fn save_vault_as_dialog(&mut self) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        let mut dlg = rfd::FileDialog::new()
+            .set_title("Save Encrypted Vault As")
+            .set_file_name(
+                self.vault_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("vault.rvault"),
+            )
+            .add_filter("RustVault Encrypted File", &["rvault"]);
+        if let Some(parent) = self.vault_path.parent() {
+            if parent.exists() {
+                dlg = dlg.set_directory(parent);
+            }
+        }
+        if let Some(dest) = dlg.save_file() {
+            match save_session(&dest, session) {
+                Ok(()) => {
+                    self.vault_path = dest;
+                    self.vault_exists = true;
+                    self.persist_app_config();
+                    self.show_toast("Vault saved to new location", ToastKind::Success);
+                }
+                Err(e) => {
+                    self.show_toast(format!("Save As failed: {e}"), ToastKind::Error);
+                }
+            }
+        }
+    }
+
+    pub(super) fn start_export_dialog(&mut self) {
+        let default_name = format!(
+            "rustvault-export-{}.rvbackup",
+            chrono::Local::now().format("%Y-%m-%d")
+        );
+        let mut dlg = rfd::FileDialog::new()
+            .set_title("Choose Destination for Encrypted Export")
+            .set_file_name(&default_name)
+            .add_filter("RustVault Encrypted Backup", &["rvbackup"]);
+        if let Some(parent) = self.vault_path.parent() {
+            if parent.exists() {
+                dlg = dlg.set_directory(parent);
+            }
+        }
+        if let Some(dest) = dlg.save_file() {
+            self.show_settings_modal = false;
+            self.export_modal = Some(ExportModalState::new(dest));
+        }
+    }
+
+    pub(super) fn start_import_dialog(&mut self) {
+        let mut dlg = rfd::FileDialog::new()
+            .set_title("Select Encrypted Backup or Vault to Import")
+            .add_filter("RustVault Backups & Vaults", &["rvbackup", "rvault", "enc"])
+            .add_filter("All Files", &["*"]);
+        if let Some(parent) = self.vault_path.parent() {
+            if parent.exists() {
+                dlg = dlg.set_directory(parent);
+            }
+        }
+        if let Some(src) = dlg.pick_file() {
+            self.show_settings_modal = false;
+            self.import_modal = Some(ImportModalState::new(src));
+        }
+    }
+
+    pub(super) fn close_export_modal(&mut self) {
+        if let Some(ref mut m) = self.export_modal {
+            m.clear_secure();
+        }
+        self.export_modal = None;
+    }
+
+    pub(super) fn close_import_modal(&mut self) {
+        if let Some(ref mut m) = self.import_modal {
+            m.clear_secure();
+        }
+        self.import_modal = None;
+    }
+
+    pub(super) fn submit_export(&mut self) {
+        if self.pending_export.is_some() {
+            return;
+        }
+        let Some(modal) = &mut self.export_modal else {
+            return;
+        };
+        if modal.admin_password.is_empty() {
+            modal.error = Some("Enter your Master / Admin password to export.".to_owned());
+            return;
+        }
+        let Some(session) = &self.session else {
+            return;
+        };
+
+        modal.error = None;
+        let dest = modal.dest_path.clone();
+        let pw = modal.admin_password.clone();
+        let cloned_session = UnlockedSession {
+            data: session.data.clone(),
+            key: session.key.clone(),
+            salt: session.salt,
+            kdf_params: session.kdf_params,
+        };
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut admin_pw = pw;
+            let res = export_encrypted_data(&dest, &cloned_session, &admin_pw);
+            admin_pw.zeroize();
+            let _ = tx.send(res);
+        });
+        self.pending_export = Some(PendingExportTask { rx });
+    }
+
+    pub(super) fn submit_import(&mut self) {
+        if self.pending_import.is_some() {
+            return;
+        }
+        let Some(modal) = &mut self.import_modal else {
+            return;
+        };
+        if modal.admin_password.is_empty() {
+            modal.error =
+                Some("Master / Admin password is required to restore this backup.".to_owned());
+            return;
+        }
+
+        modal.error = None;
+        let src = modal.src_path.clone();
+        let pw = modal.admin_password.clone();
+        let mode = modal.mode;
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut admin_pw = pw;
+            let res = read_encrypted_import(&src, &admin_pw);
+            admin_pw.zeroize();
+            let _ = tx.send(res);
+        });
+        self.pending_import = Some(PendingImportTask { mode, rx });
+    }
+
+    fn ensure_theme(&mut self, ctx: &egui::Context) -> Palette {
+        if self.applied_theme != Some(self.theme_mode) {
+            self.palette = apply_theme(ctx, self.theme_mode);
+            self.applied_theme = Some(self.theme_mode);
+        }
+        self.palette
+    }
+
+    pub(super) fn show_toast(&mut self, message: impl Into<String>, kind: ToastKind) {
+        self.toast = Some(Toast {
+            message: message.into(),
+            kind,
+            expires_at: Instant::now() + Duration::from_millis(2400),
+        });
+    }
+
+    pub(super) fn copy_to_clipboard(
+        &mut self,
+        text: &str,
+        label: &str,
+        is_secret: bool,
+        feedback_key: Option<String>,
+    ) {
+        if text.is_empty() {
+            self.show_toast(format!("{label} is empty"), ToastKind::Info);
+            return;
+        }
+        match Clipboard::new().and_then(|mut cb| cb.set_text(text.to_owned())) {
+            Ok(()) => {
+                if is_secret {
+                    self.copied_secret_to_clipboard = true;
+                    let clear_secs = self
+                        .session
+                        .as_ref()
+                        .map_or(30, |s| s.data.settings.clipboard_clear_seconds);
+                    if clear_secs > 0 {
+                        self.clipboard_auto_clear = Some((
+                            Zeroizing::new(text.to_owned()),
+                            Instant::now() + Duration::from_secs(u64::from(clear_secs)),
+                        ));
+                    } else {
+                        self.clipboard_auto_clear = None;
+                    }
+                }
+                if let Some(key) = feedback_key {
+                    self.recent_copy_key =
+                        Some((key, Instant::now() + Duration::from_millis(1200)));
+                }
+                self.show_toast(format!("{label} copied"), ToastKind::Success);
+            }
+            Err(e) => {
+                self.show_toast(format!("Clipboard error: {e}"), ToastKind::Error);
+            }
+        }
+    }
+
+    fn check_clipboard_auto_clear(&mut self, ctx: &egui::Context) {
+        let Some((expected_secret, clear_at)) = &self.clipboard_auto_clear else {
+            return;
+        };
+        if Instant::now() >= *clear_at {
+            if let Ok(mut cb) = Clipboard::new() {
+                if let Ok(current) = cb.get_text() {
+                    if current == **expected_secret {
+                        let _ = cb.set_text(String::new());
+                        self.copied_secret_to_clipboard = false;
+                        self.show_toast("Clipboard auto-cleared", ToastKind::Info);
+                    }
+                }
+            }
+            self.clipboard_auto_clear = None;
+        } else {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+    }
+
+    pub(super) fn is_recently_copied(&self, key: &str) -> bool {
+        self.recent_copy_key
+            .as_ref()
+            .is_some_and(|(k, exp)| k == key && Instant::now() < *exp)
+    }
+
+    pub(super) fn open_url(&mut self, url: &str) {
+        let browser = self.preferred_browser();
+        match open_url_in_browser(url, &browser) {
+            Ok(()) => {
+                self.show_toast(
+                    format!("Opened in {}", browser.short_label()),
+                    ToastKind::Info,
+                );
+            }
+            Err(e) => {
+                self.show_toast(e.to_string(), ToastKind::Error);
+            }
+        }
+    }
+
+    pub(super) fn preferred_browser(&self) -> BrowserChoice {
+        self.session
+            .as_ref()
+            .map(|s| s.data.settings.preferred_browser.clone())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn set_preferred_browser(&mut self, choice: BrowserChoice) {
+        if let BrowserChoice::Custom(ref p) = choice {
+            self.custom_browser_input.clone_from(p);
+        }
+        if let Some(session) = &mut self.session {
+            if session.data.settings.preferred_browser != choice {
+                let label = choice.label();
+                session.data.settings.preferred_browser = choice;
+                if self.persist_session() {
+                    self.show_toast(format!("Browser set to {label}"), ToastKind::Success);
+                }
+            }
+        }
+    }
+
+    pub(super) fn clear_clipboard(&mut self, notify: bool) {
+        if let Ok(mut cb) = Clipboard::new() {
+            let _ = cb.set_text(String::new());
+            self.copied_secret_to_clipboard = false;
+            self.clipboard_auto_clear = None;
+            if notify {
+                self.show_toast("Clipboard cleared", ToastKind::Info);
+            }
+        }
+    }
+
+    pub(super) fn persist_session(&mut self) -> bool {
+        if let Some(session) = &self.session {
+            match save_session(&self.vault_path, session) {
+                Ok(()) => true,
+                Err(e) => {
+                    self.show_toast(format!("Save failed: {e}"), ToastKind::Error);
+                    false
+                }
+            }
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn toggle_theme(&mut self) {
+        self.theme_mode = match self.theme_mode {
+            ThemeMode::Dark => ThemeMode::Light,
+            ThemeMode::Light => ThemeMode::Dark,
+        };
+        self.persist_app_config();
+        if let Some(session) = &mut self.session {
+            session.data.settings.theme = self.theme_mode;
+            self.persist_session();
+        }
+    }
+
+    pub(super) fn start_new_entry(&mut self) {
+        let default_cat = match &self.filter {
+            CategoryFilter::Category(cat) => cat.clone(),
+            _ => self
+                .session
+                .as_ref()
+                .and_then(|s| s.data.categories.first().cloned())
+                .unwrap_or_else(|| "Personal".to_owned()),
+        };
+        self.viewing_entry_id = None;
+        self.editor_form = Some(EntryForm::new_with_category(default_cat));
+        self.confirm_delete_id = None;
+        self.drawer_open = false;
+    }
+
+    pub(super) fn open_view_entry(&mut self, id: String) {
+        self.close_editor();
+        self.selected_entry_id = Some(id.clone());
+        self.viewing_entry_id = Some(id);
+        self.reveal_preview_password = false;
+        self.confirm_delete_id = None;
+    }
+
+    pub(super) fn start_edit_entry(&mut self, entry: &PasswordEntry) {
+        self.viewing_entry_id = None;
+        self.editor_form = Some(EntryForm::from_entry(entry));
+        self.confirm_delete_id = None;
+    }
+
+    pub(super) fn close_editor(&mut self) {
+        if let Some(ref mut form) = self.editor_form {
+            form.clear_secure();
+        }
+        self.editor_form = None;
+    }
+
+    pub(super) fn commit_entry_form(&mut self) {
+        let Some(form) = &mut self.editor_form else {
+            return;
+        };
+
+        let title = form.title.trim().to_owned();
+        if title.is_empty() {
+            form.error = Some("Please enter a title.".to_owned());
+            return;
+        }
+        if form.password.is_empty() {
+            form.error = Some("Please enter or generate a password.".to_owned());
+            return;
+        }
+
+        let username = form.username.trim().to_owned();
+        let password = form.password.clone();
+        let url = form.url.trim().to_owned();
+        let category = if form.category.trim().is_empty() {
+            "Personal".to_owned()
+        } else {
+            form.category.trim().to_owned()
+        };
+        let notes = form.notes.clone();
+        let favorite = form.favorite;
+        let editing_id = form.editing_id.clone();
+
+        let saved_id = if let Some(session) = &mut self.session {
+            if let Some(id) = editing_id {
+                if let Some(existing) = session.data.entries.iter_mut().find(|e| e.id == id) {
+                    existing.title = title;
+                    existing.username = username;
+                    existing.password = password;
+                    existing.url = url;
+                    existing.category = category;
+                    existing.notes = notes;
+                    existing.favorite = favorite;
+                    existing.touch();
+                }
+                id
+            } else {
+                let entry =
+                    PasswordEntry::new(title, username, password, url, category, notes, favorite);
+                let id = entry.id.clone();
+                session.data.entries.push(entry);
+                id
+            }
+        } else {
+            return;
+        };
+
+        self.close_editor();
+        self.selected_entry_id = Some(saved_id);
+        self.reveal_preview_password = false;
+
+        if self.persist_session() {
+            self.show_toast("Saved", ToastKind::Success);
+        }
+    }
+
+    pub(super) fn handle_change_master_password(&mut self) {
+        if self.change_pw_form.new_pass.chars().count() < 8 {
+            self.change_pw_form.error =
+                Some("New master password must be at least 8 characters.".to_owned());
+            return;
+        }
+        if self.change_pw_form.new_pass != self.change_pw_form.confirm {
+            self.change_pw_form.error = Some("New passwords do not match.".to_owned());
+            return;
+        }
+
+        if let Some(session) = &self.session {
+            self.change_pw_form.error = None;
+            let path = self.vault_path.clone();
+            let current_pw = self.change_pw_form.current.clone();
+            let new_pw = self.change_pw_form.new_pass.clone();
+            let mut cloned_session = UnlockedSession {
+                data: session.data.clone(),
+                key: session.key.clone(),
+                salt: session.salt,
+                kdf_params: session.kdf_params,
+            };
+
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let mut cur = current_pw;
+                let mut nxt = new_pw;
+                let res = change_master_password(&path, &mut cloned_session, &cur, &nxt)
+                    .map(|()| cloned_session);
+                cur.zeroize();
+                nxt.zeroize();
+                let _ = tx.send(res);
+            });
+            self.pending_rekey = Some(PendingRekeyTask { rx });
+        }
+    }
+
+    pub(super) fn lock_vault(&mut self, reason: Option<&str>) {
+        self.close_editor();
+        self.close_export_modal();
+        self.close_import_modal();
+        self.viewing_entry_id = None;
+        self.change_pw_form.clear_secure();
+        self.master_input.zeroize();
+        self.confirm_input.zeroize();
+        self.search_query.clear();
+        self.search_dropdown_open = false;
+        self.search_highlight_idx = 0;
+        self.search_bar_rect = None;
+        self.selected_entry_id = None;
+        self.reveal_preview_password = false;
+        self.confirm_delete_id = None;
+        self.confirm_empty_bin = false;
+        self.show_settings_modal = false;
+        self.show_generator_modal = false;
+        self.adding_category = false;
+        self.drawer_open = false;
+        self.new_category_name.clear();
+        self.auth_error = None;
+        self.needs_master_focus = true;
+
+        self.session = None;
+        self.vault_exists = self.vault_path.exists();
+
+        if self.copied_secret_to_clipboard {
+            self.clear_clipboard(false);
+        }
+        self.clipboard_auto_clear = None;
+
+        if let Some(msg) = reason {
+            self.show_toast(msg, ToastKind::Info);
+        }
+    }
+
+    pub(super) fn attempt_create_vault(&mut self) {
+        if self.pending_auth.is_some() {
+            return;
+        }
+        if self.master_input.chars().count() < 8 {
+            self.auth_error =
+                Some("Use at least 8 characters for your master password.".to_owned());
+            return;
+        }
+        if self.master_input != self.confirm_input {
+            self.auth_error = Some("Passwords do not match.".to_owned());
+            return;
+        }
+
+        self.auth_error = None;
+        self.persist_app_config();
+        let path = self.vault_path.clone();
+        let password = self.master_input.clone();
+        let chosen_theme = self.theme_mode;
+        let (tx, rx) = mpsc::channel();
+
+        std::thread::spawn(move || {
+            let mut pw = password;
+            let res = create_new_vault(&path, &pw).map(|mut session| {
+                session.data.settings.theme = chosen_theme;
+                let _ = save_session(&path, &session);
+                session
+            });
+            pw.zeroize();
+            let _ = tx.send(res);
+        });
+
+        self.pending_auth = Some(PendingAuthTask {
+            kind: AuthTaskKind::Create,
+            rx,
+        });
+    }
+
+    pub(super) fn attempt_unlock_vault(&mut self) {
+        if self.pending_auth.is_some() {
+            return;
+        }
+        if let Some(until) = self.unlock_cooldown_until {
+            if Instant::now() < until {
+                let secs = until.saturating_duration_since(Instant::now()).as_secs() + 1;
+                self.auth_error = Some(format!(
+                    "Too many failed attempts. Please wait {secs}s before retrying."
+                ));
+                return;
+            }
+            self.unlock_cooldown_until = None;
+        }
+        if self.master_input.is_empty() {
+            self.auth_error = Some("Enter your master password to continue.".to_owned());
+            return;
+        }
+
+        self.auth_error = None;
+        let path = self.vault_path.clone();
+        let password = self.master_input.clone();
+        let (tx, rx) = mpsc::channel();
+
+        std::thread::spawn(move || {
+            let mut pw = password;
+            let res = unlock_vault(&path, &pw);
+            pw.zeroize();
+            let _ = tx.send(res);
+        });
+
+        self.pending_auth = Some(PendingAuthTask {
+            kind: AuthTaskKind::Unlock,
+            rx,
+        });
+    }
+
+    fn poll_background_tasks(&mut self, ctx: &egui::Context) {
+        if let Some(task) = &self.pending_auth {
+            ctx.request_repaint_after(Duration::from_millis(32));
+            if let Ok(result) = task.rx.try_recv() {
+                let kind = task.kind;
+                self.pending_auth = None;
+                match result {
+                    Ok(mut session) => {
+                        let purged = session.data.purge_expired_trash();
+                        if purged > 0 {
+                            let _ = save_session(&self.vault_path, &session);
+                        }
+                        self.theme_mode = session.data.settings.theme;
+                        if let BrowserChoice::Custom(ref p) =
+                            session.data.settings.preferred_browser
+                        {
+                            self.custom_browser_input.clone_from(p);
+                        }
+                        self.session = Some(session);
+                        self.vault_exists = true;
+                        self.failed_unlock_attempts = 0;
+                        self.unlock_cooldown_until = None;
+                        self.persist_app_config();
+                        self.master_input.zeroize();
+                        self.confirm_input.zeroize();
+                        self.auth_error = None;
+                        self.last_activity = Instant::now();
+
+                        if let Some(first) = self.filtered_entries().first() {
+                            self.selected_entry_id = Some(first.id.clone());
+                        }
+
+                        let msg = if purged > 0 {
+                            format!("Vault unlocked ({purged} expired trash item(s) purged)")
+                        } else {
+                            match kind {
+                                AuthTaskKind::Create => "Vault created".to_owned(),
+                                AuthTaskKind::Unlock => "Vault unlocked".to_owned(),
+                            }
+                        };
+                        self.show_toast(msg, ToastKind::Success);
+                    }
+                    Err(err) => {
+                        if matches!(kind, AuthTaskKind::Unlock) {
+                            self.failed_unlock_attempts =
+                                self.failed_unlock_attempts.saturating_add(1);
+                            if self.failed_unlock_attempts >= 3 {
+                                let exponent = (self.failed_unlock_attempts - 3).min(4);
+                                let wait_secs = (2u64 << exponent).min(30);
+                                self.unlock_cooldown_until =
+                                    Some(Instant::now() + Duration::from_secs(wait_secs));
+                                self.auth_error = Some(format!(
+                                    "{err} Too many attempts — retry in {wait_secs}s."
+                                ));
+                            } else {
+                                self.auth_error = Some(err.to_string());
+                            }
+                        } else {
+                            self.auth_error = Some(err.to_string());
+                        }
+                        self.needs_master_focus = true;
+                    }
+                }
+            }
+        }
+
+        if let Some(task) = &self.pending_rekey {
+            ctx.request_repaint_after(Duration::from_millis(32));
+            if let Ok(result) = task.rx.try_recv() {
+                self.pending_rekey = None;
+                match result {
+                    Ok(updated_session) => {
+                        self.session = Some(updated_session);
+                        self.change_pw_form.clear_secure();
+                        self.show_toast("Master password updated", ToastKind::Success);
+                    }
+                    Err(err) => {
+                        self.change_pw_form.error = Some(err.to_string());
+                    }
+                }
+            }
+        }
+
+        if let Some(task) = &self.pending_export {
+            ctx.request_repaint_after(Duration::from_millis(32));
+            if let Ok(result) = task.rx.try_recv() {
+                self.pending_export = None;
+                match result {
+                    Ok(()) => {
+                        self.close_export_modal();
+                        self.show_toast("Encrypted backup exported", ToastKind::Success);
+                    }
+                    Err(err) => {
+                        if let Some(ref mut modal) = self.export_modal {
+                            modal.error = Some(err.to_string());
+                            modal.needs_focus = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(task) = &self.pending_import {
+            ctx.request_repaint_after(Duration::from_millis(32));
+            if let Ok(result) = task.rx.try_recv() {
+                let mode = task.mode;
+                self.pending_import = None;
+                match result {
+                    Ok(imported_data) => {
+                        if let Some(session) = &mut self.session {
+                            let summary =
+                                apply_imported_vault(&mut session.data, &imported_data, mode);
+                            if self.persist_session() {
+                                self.close_import_modal();
+                                self.selected_entry_id = None;
+                                self.filter = CategoryFilter::All;
+                                let msg = match mode {
+                                    ImportMode::Replace => format!(
+                                        "Vault restored ({} record(s))",
+                                        summary.imported_entries
+                                    ),
+                                    ImportMode::Merge => {
+                                        if summary.skipped_duplicates > 0 {
+                                            format!(
+                                                "Imported {} record(s) ({} duplicate(s) skipped)",
+                                                summary.imported_entries,
+                                                summary.skipped_duplicates
+                                            )
+                                        } else {
+                                            format!(
+                                                "Imported {} record(s)",
+                                                summary.imported_entries
+                                            )
+                                        }
+                                    }
+                                };
+                                self.show_toast(msg, ToastKind::Success);
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        if let Some(ref mut modal) = self.import_modal {
+                            modal.error = Some(err.to_string());
+                            modal.needs_focus = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_global_shortcuts(&mut self, ctx: &egui::Context, filtered_ids: &[String]) {
+        if self.session.is_none() {
+            return;
+        }
+
+        let (ctrl_k, ctrl_n, ctrl_l, ctrl_s, esc, enter, key_up, key_down) = ctx.input(|i| {
+            let cmd = i.modifiers.command;
+            (
+                cmd && (i.key_pressed(Key::K) || i.key_pressed(Key::F)),
+                cmd && i.key_pressed(Key::N),
+                cmd && i.key_pressed(Key::L),
+                cmd && i.key_pressed(Key::S),
+                i.key_pressed(Key::Escape),
+                i.key_pressed(Key::Enter) && i.modifiers == Modifiers::NONE,
+                i.key_pressed(Key::ArrowUp) && i.modifiers == Modifiers::NONE,
+                i.key_pressed(Key::ArrowDown) && i.modifiers == Modifiers::NONE,
+            )
+        });
+
+        let any_modal = self.editor_form.is_some()
+            || self.viewing_entry_id.is_some()
+            || self.export_modal.is_some()
+            || self.import_modal.is_some()
+            || self.show_settings_modal
+            || self.show_generator_modal;
+
+        if ctrl_k && !any_modal {
+            self.focus_search_requested = true;
+            if !self.search_query.trim().is_empty() {
+                self.search_dropdown_open = true;
+            }
+        }
+        if ctrl_n && !any_modal {
+            self.search_dropdown_open = false;
+            self.start_new_entry();
+        }
+        if ctrl_l
+            && self.pending_rekey.is_none()
+            && self.pending_export.is_none()
+            && self.pending_import.is_none()
+        {
+            self.lock_vault(Some("Vault locked"));
+            return;
+        }
+        if ctrl_s && self.editor_form.is_some() {
+            self.commit_entry_form();
+        }
+        if esc {
+            if self.editor_form.is_some() {
+                self.close_editor();
+            } else if self.export_modal.is_some() && self.pending_export.is_none() {
+                self.close_export_modal();
+            } else if self.import_modal.is_some() && self.pending_import.is_none() {
+                self.close_import_modal();
+            } else if self.viewing_entry_id.is_some() {
+                self.viewing_entry_id = None;
+                self.reveal_preview_password = false;
+                self.confirm_delete_id = None;
+            } else if self.show_generator_modal {
+                self.show_generator_modal = false;
+            } else if self.show_settings_modal {
+                self.show_settings_modal = false;
+                self.change_pw_form.clear_secure();
+            } else if self.drawer_open {
+                self.drawer_open = false;
+            } else if self.search_dropdown_open || !self.search_query.is_empty() {
+                self.search_dropdown_open = false;
+                self.search_query.clear();
+                self.search_highlight_idx = 0;
+            }
+        }
+
+        if enter && !ctx.wants_keyboard_input() && !any_modal && !self.search_dropdown_open {
+            if let Some(id) = self.selected_entry_id.clone() {
+                self.open_view_entry(id);
+            }
+        }
+
+        if (key_up || key_down)
+            && !ctx.wants_keyboard_input()
+            && !filtered_ids.is_empty()
+            && !any_modal
+            && !self.search_dropdown_open
+        {
+            let current_idx = self
+                .selected_entry_id
+                .as_ref()
+                .and_then(|id| filtered_ids.iter().position(|x| x == id));
+            let next_idx = match current_idx {
+                Some(idx) if key_down => (idx + 1).min(filtered_ids.len() - 1),
+                Some(idx) if key_up => idx.saturating_sub(1),
+                None => 0,
+                Some(idx) => idx,
+            };
+            if let Some(target_id) = filtered_ids.get(next_idx) {
+                self.selected_entry_id = Some(target_id.clone());
+                self.reveal_preview_password = false;
+                self.confirm_delete_id = None;
+            }
+        }
+    }
+
+    fn track_inactivity(&mut self, ctx: &egui::Context) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        let timeout_mins = session.data.settings.auto_lock_minutes;
+        if timeout_mins == 0 {
+            return;
+        }
+
+        let user_active = ctx.input(|i| {
+            !i.events.is_empty()
+                || i.pointer.any_down()
+                || i.pointer.delta().length_sq() > 0.0
+                || i.raw_scroll_delta.length_sq() > 0.0
+        });
+
+        if user_active {
+            self.last_activity = Instant::now();
+        }
+
+        let timeout = Duration::from_secs(u64::from(timeout_mins) * 60);
+        if self.last_activity.elapsed() >= timeout
+            && self.pending_rekey.is_none()
+            && self.pending_export.is_none()
+            && self.pending_import.is_none()
+        {
+            self.lock_vault(Some("Auto-locked after inactivity"));
+        } else {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+    }
+
+    pub(super) fn remaining_auto_lock_short(&self) -> String {
+        let Some(session) = &self.session else {
+            return String::new();
+        };
+        let mins = session.data.settings.auto_lock_minutes;
+        if mins == 0 {
+            return "Off".to_owned();
+        }
+        let total = Duration::from_secs(u64::from(mins) * 60);
+        let remaining = total.saturating_sub(self.last_activity.elapsed());
+        let secs = remaining.as_secs();
+        format!("{:02}:{:02}", secs / 60, secs % 60)
+    }
+
+    fn filtered_entries(&self) -> Vec<PasswordEntry> {
+        let Some(session) = &self.session else {
+            return Vec::new();
+        };
+        let mut list: Vec<PasswordEntry> = session
+            .data
+            .entries
+            .iter()
+            .filter(|e| match &self.filter {
+                CategoryFilter::RecycleBin => e.is_deleted(),
+                CategoryFilter::All => !e.is_deleted(),
+                CategoryFilter::Favorites => !e.is_deleted() && e.favorite,
+                CategoryFilter::Category(cat) => {
+                    !e.is_deleted() && e.category.eq_ignore_ascii_case(cat)
+                }
+            })
+            .cloned()
+            .collect();
+
+        let asc = self.sort_asc;
+        let col = self.sort_col;
+        let in_bin = self.filter == CategoryFilter::RecycleBin;
+        list.sort_by(|a, b| {
+            let ord = match col {
+                SortColumn::Title => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+                SortColumn::Username => a.username.to_lowercase().cmp(&b.username.to_lowercase()),
+                SortColumn::Password => {
+                    let sa = evaluate_strength(&a.password).entropy_bits;
+                    let sb = evaluate_strength(&b.password).entropy_bits;
+                    sa.total_cmp(&sb)
+                }
+                SortColumn::Url => a.url.to_lowercase().cmp(&b.url.to_lowercase()),
+                SortColumn::Notes if in_bin => a.deleted_at.cmp(&b.deleted_at),
+                SortColumn::Notes => a.notes.to_lowercase().cmp(&b.notes.to_lowercase()),
+            };
+            if asc {
+                ord
+            } else {
+                ord.reverse()
+            }
+        });
+        list
+    }
+
+    pub(super) fn global_search_results(&self) -> Vec<PasswordEntry> {
+        let Some(session) = &self.session else {
+            return Vec::new();
+        };
+        let query = self.search_query.trim().to_lowercase();
+        if query.is_empty() {
+            return Vec::new();
+        }
+
+        let mut scored: Vec<(u8, PasswordEntry)> = session
+            .data
+            .entries
+            .iter()
+            .filter(|e| !e.is_deleted())
+            .filter_map(|e| {
+                let title_l = e.title.to_lowercase();
+                let user_l = e.username.to_lowercase();
+                let url_l = e.url.to_lowercase();
+                let cat_l = e.category.to_lowercase();
+                let notes_l = e.notes.to_lowercase();
+
+                let rank = if title_l.starts_with(&query) {
+                    0
+                } else if title_l.contains(&query) {
+                    1
+                } else if user_l.contains(&query) || url_l.contains(&query) {
+                    2
+                } else if cat_l.contains(&query) || notes_l.contains(&query) {
+                    3
+                } else {
+                    return None;
+                };
+                Some((rank, e.clone()))
+            })
+            .collect();
+
+        scored.sort_by(|(ra, a), (rb, b)| {
+            ra.cmp(rb)
+                .then_with(|| b.favorite.cmp(&a.favorite))
+                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+        });
+        scored.into_iter().map(|(_, e)| e).collect()
+    }
+
+    pub(super) fn toggle_sort(&mut self, col: SortColumn) {
+        if self.sort_col == col {
+            self.sort_asc = !self.sort_asc;
+        } else {
+            self.sort_col = col;
+            self.sort_asc = true;
+        }
+    }
+
+    fn render_main_workspace(&mut self, ctx: &egui::Context, p: &Palette) {
+        let win_w = ctx.screen_rect().width();
+        let show_permanent_sidebar = win_w >= 860.0;
+        if show_permanent_sidebar {
+            self.drawer_open = false;
+        }
+
+        let filtered = self.filtered_entries();
+        let filtered_ids: Vec<String> = filtered.iter().map(|e| e.id.clone()).collect();
+        self.handle_global_shortcuts(ctx, &filtered_ids);
+        if self.session.is_none() {
+            return;
+        }
+
+        if show_permanent_sidebar {
+            self.render_sidebar_column(ctx, p);
+        }
+
+        self.render_table_workspace(ctx, p, &filtered, !show_permanent_sidebar);
+
+        if !show_permanent_sidebar && self.drawer_open {
+            self.render_sidebar_drawer(ctx, p);
+        }
+
+        let any_modal = self.viewing_entry_id.is_some()
+            || self.editor_form.is_some()
+            || self.export_modal.is_some()
+            || self.import_modal.is_some()
+            || self.show_generator_modal
+            || self.show_settings_modal;
+
+        if !any_modal {
+            self.render_search_dropdown(ctx, p);
+        }
+
+        if any_modal {
+            let screen = ctx.screen_rect();
+            egui::Area::new(Id::new("modal_backdrop_scrim"))
+                .order(egui::Order::Middle)
+                .fixed_pos(screen.min)
+                .show(ctx, |ui| {
+                    let resp = ui.allocate_rect(screen, Sense::click());
+                    ui.painter().rect_filled(
+                        screen,
+                        CornerRadius::ZERO,
+                        Color32::from_black_alpha(95),
+                    );
+                    if resp.clicked()
+                        && self.editor_form.is_none()
+                        && self.export_modal.is_none()
+                        && self.import_modal.is_none()
+                    {
+                        self.viewing_entry_id = None;
+                        self.reveal_preview_password = false;
+                        self.confirm_delete_id = None;
+                        self.show_generator_modal = false;
+                        if self.pending_rekey.is_none() {
+                            self.show_settings_modal = false;
+                            self.change_pw_form.clear_secure();
+                        }
+                    }
+                });
+        }
+
+        self.render_view_modal(ctx, p);
+        self.render_editor_modal(ctx, p);
+        self.render_export_modal(ctx, p);
+        self.render_import_modal(ctx, p);
+        self.render_generator_modal(ctx, p);
+        self.render_settings_modal(ctx, p);
+    }
+
+    fn render_toast(&mut self, ctx: &egui::Context, p: &Palette) {
+        if let Some((_, exp)) = &self.recent_copy_key {
+            if Instant::now() >= *exp {
+                self.recent_copy_key = None;
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(120));
+            }
+        }
+
+        let Some(toast) = &self.toast else {
+            return;
+        };
+        if Instant::now() >= toast.expires_at {
+            self.toast = None;
+            return;
+        }
+
+        let (accent_dot, text_col) = match toast.kind {
+            ToastKind::Success => (p.success, p.text_primary),
+            ToastKind::Info => (p.accent, p.text_primary),
+            ToastKind::Error => (p.danger, p.danger),
+        };
+
+        egui::Area::new(Id::new("toast_overlay"))
+            .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-18.0, -18.0))
+            .order(egui::Order::Tooltip)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(p.bg_surface)
+                    .stroke(Stroke::new(1.0_f32, p.border_strong))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::symmetric(13, 9))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (dot_r, _) =
+                                ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
+                            ui.painter().circle_filled(dot_r.center(), 3.5, accent_dot);
+                            ui.label(
+                                RichText::new(&toast.message)
+                                    .font(FontId::new(12.5, semibold_family()))
+                                    .color(text_col),
+                            );
+                        });
+                    });
+            });
+
+        ctx.request_repaint_after(Duration::from_millis(200));
+    }
+}
+
+impl Drop for PasswordManagerApp {
+    fn drop(&mut self) {
+        self.close_editor();
+        self.close_export_modal();
+        self.close_import_modal();
+        self.change_pw_form.clear_secure();
+        self.master_input.zeroize();
+        self.confirm_input.zeroize();
+        self.session = None;
+        if let Some((expected_secret, _)) = self.clipboard_auto_clear.take() {
+            if let Ok(mut cb) = Clipboard::new() {
+                if cb.get_text().ok().as_deref() == Some(expected_secret.as_str()) {
+                    let _ = cb.set_text(String::new());
+                }
+            }
+        }
+    }
+}
+
+impl eframe::App for PasswordManagerApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_background_tasks(ctx);
+        self.track_inactivity(ctx);
+        self.check_clipboard_auto_clear(ctx);
+        let palette = self.ensure_theme(ctx);
+
+        if self.session.is_none() {
+            self.render_lock_screen(ctx, &palette);
+        } else {
+            self.render_main_workspace(ctx, &palette);
+        }
+
+        self.render_splash_overlay(ctx, &palette);
+        self.render_toast(ctx, &palette);
+    }
+}

@@ -1,3 +1,5 @@
+//! CSPRNG password generator and Shannon-style password strength estimator.
+
 use rand::{rngs::OsRng, seq::SliceRandom, Rng};
 
 const LOWER: &str = "abcdefghijklmnopqrstuvwxyz";
@@ -149,7 +151,8 @@ pub fn evaluate_strength(password: &str) -> PasswordStrength {
     };
 
     // Discount repeated characters slightly so "aaaaaaaaaaaa" isn't rated strong
-    let effective_len = (char_count as f64) * (0.4 + 0.6 * (unique_chars as f64 / char_count as f64));
+    let effective_len =
+        (char_count as f64) * (0.4 + 0.6 * (unique_chars as f64 / char_count as f64));
     let entropy_bits = if charset_size > 1 {
         effective_len * (charset_size as f64).log2()
     } else {
@@ -177,6 +180,7 @@ pub fn evaluate_strength(password: &str) -> PasswordStrength {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

@@ -1,3 +1,5 @@
+//! Embedded brand logo loading and minimalist 2px-stroke vector UI icons.
+
 use std::f32::consts::PI;
 
 use egui::{
@@ -52,7 +54,8 @@ pub fn paint_app_logo(
     } else {
         let cr = (rect.width() * 0.26).round() as u8;
         let bg = Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), a);
-        let fg = Color32::from_rgba_unmultiplied(p.on_accent.r(), p.on_accent.g(), p.on_accent.b(), a);
+        let fg =
+            Color32::from_rgba_unmultiplied(p.on_accent.r(), p.on_accent.g(), p.on_accent.b(), a);
         painter.rect_filled(rect, CornerRadius::same(cr), bg);
         let icon_rect = Rect::from_center_size(rect.center(), rect.size() * 0.52);
         paint_icon(painter, icon_rect, Icon::Lock, fg);
@@ -118,7 +121,12 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
     match icon {
         Icon::Lock => {
             let body = Rect::from_min_max(pt(0.18, 0.44), pt(0.82, 0.90));
-            painter.rect_stroke(body, CornerRadius::same((w * 0.14) as u8), stroke, StrokeKind::Middle);
+            painter.rect_stroke(
+                body,
+                CornerRadius::same((w * 0.14) as u8),
+                stroke,
+                StrokeKind::Middle,
+            );
             // Shackle arch
             let mut pts = Vec::with_capacity(11);
             let arch_cx = rect.left() + 0.50 * w;
@@ -167,15 +175,15 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                 let a = a_start + t * (a_end - a_start);
                 pts.push(c + vec2(a.cos(), a.sin()) * r);
             }
-            let p_end = *pts.last().unwrap();
-            let p_start = pts[0];
-            let p_ctrl = c + vec2(-w * 0.10, h * 0.10);
-            for i in 1..10 {
-                let t = i as f32 / 10.0;
-                let omt = 1.0 - t;
-                let x = omt * omt * p_end.x + 2.0 * omt * t * p_ctrl.x + t * t * p_start.x;
-                let y = omt * omt * p_end.y + 2.0 * omt * t * p_ctrl.y + t * t * p_start.y;
-                pts.push(pos2(x, y));
+            if let (Some(&p_start), Some(&p_end)) = (pts.first(), pts.last()) {
+                let p_ctrl = c + vec2(-w * 0.10, h * 0.10);
+                for i in 1..10 {
+                    let t = i as f32 / 10.0;
+                    let omt = 1.0 - t;
+                    let x = omt * omt * p_end.x + 2.0 * omt * t * p_ctrl.x + t * t * p_start.x;
+                    let y = omt * omt * p_end.y + 2.0 * omt * t * p_ctrl.y + t * t * p_start.y;
+                    pts.push(pos2(x, y));
+                }
             }
             painter.add(egui::Shape::closed_line(pts, stroke));
         }
@@ -213,11 +221,21 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         Icon::Trash => {
             painter.line_segment([pt(0.16, 0.26), pt(0.84, 0.26)], stroke);
             painter.add(egui::Shape::line(
-                vec![pt(0.36, 0.26), pt(0.36, 0.15), pt(0.64, 0.15), pt(0.64, 0.26)],
+                vec![
+                    pt(0.36, 0.26),
+                    pt(0.36, 0.15),
+                    pt(0.64, 0.15),
+                    pt(0.64, 0.26),
+                ],
                 stroke,
             ));
             painter.add(egui::Shape::line(
-                vec![pt(0.24, 0.26), pt(0.29, 0.84), pt(0.71, 0.84), pt(0.76, 0.26)],
+                vec![
+                    pt(0.24, 0.26),
+                    pt(0.29, 0.84),
+                    pt(0.71, 0.84),
+                    pt(0.76, 0.26),
+                ],
                 stroke,
             ));
             painter.line_segment([pt(0.43, 0.42), pt(0.43, 0.70)], stroke);
@@ -266,10 +284,30 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         }
         Icon::Grid => {
             let cr = CornerRadius::same((w * 0.08) as u8);
-            painter.rect_stroke(Rect::from_min_max(pt(0.16, 0.16), pt(0.44, 0.44)), cr, stroke, StrokeKind::Middle);
-            painter.rect_stroke(Rect::from_min_max(pt(0.56, 0.16), pt(0.84, 0.44)), cr, stroke, StrokeKind::Middle);
-            painter.rect_stroke(Rect::from_min_max(pt(0.16, 0.56), pt(0.44, 0.84)), cr, stroke, StrokeKind::Middle);
-            painter.rect_stroke(Rect::from_min_max(pt(0.56, 0.56), pt(0.84, 0.84)), cr, stroke, StrokeKind::Middle);
+            painter.rect_stroke(
+                Rect::from_min_max(pt(0.16, 0.16), pt(0.44, 0.44)),
+                cr,
+                stroke,
+                StrokeKind::Middle,
+            );
+            painter.rect_stroke(
+                Rect::from_min_max(pt(0.56, 0.16), pt(0.84, 0.44)),
+                cr,
+                stroke,
+                StrokeKind::Middle,
+            );
+            painter.rect_stroke(
+                Rect::from_min_max(pt(0.16, 0.56), pt(0.44, 0.84)),
+                cr,
+                stroke,
+                StrokeKind::Middle,
+            );
+            painter.rect_stroke(
+                Rect::from_min_max(pt(0.56, 0.56), pt(0.84, 0.84)),
+                cr,
+                stroke,
+                StrokeKind::Middle,
+            );
         }
         Icon::Folder => {
             painter.add(egui::Shape::closed_line(

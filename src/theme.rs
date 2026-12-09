@@ -1,12 +1,13 @@
+//! Native typography and neutral Light/Dark theme palettes for the desktop interface.
+
 use std::sync::Arc;
 
 use egui::{
     Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Shadow, Stroke,
     Style, TextStyle, Visuals,
 };
-
-use crate::model::ThemeMode;
-use crate::password_gen::StrengthLevel;
+use rust_vault::model::ThemeMode;
+use rust_vault::password_gen::StrengthLevel;
 
 /// Semantic, neutral-first color system with clear 3-pane surface separation.
 #[derive(Debug, Clone, Copy)]
@@ -129,18 +130,20 @@ pub fn configure_fonts(ctx: &egui::Context) {
     ];
 
     if let Some(bytes) = load_first_existing(&regular_candidates) {
-        fonts
-            .font_data
-            .insert("sys_regular".to_owned(), Arc::new(FontData::from_owned(bytes)));
+        fonts.font_data.insert(
+            "sys_regular".to_owned(),
+            Arc::new(FontData::from_owned(bytes)),
+        );
         if let Some(list) = fonts.families.get_mut(&FontFamily::Proportional) {
             list.insert(0, "sys_regular".to_owned());
         }
     }
 
     if let Some(bytes) = load_first_existing(&semibold_candidates) {
-        fonts
-            .font_data
-            .insert("sys_semibold".to_owned(), Arc::new(FontData::from_owned(bytes)));
+        fonts.font_data.insert(
+            "sys_semibold".to_owned(),
+            Arc::new(FontData::from_owned(bytes)),
+        );
         let mut family = vec!["sys_semibold".to_owned()];
         if let Some(default_prop) = fonts.families.get(&FontFamily::Proportional) {
             family.extend(default_prop.iter().cloned());
@@ -173,16 +176,23 @@ fn load_first_existing(paths: &[&str]) -> Option<Vec<u8>> {
 
 pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) -> Palette {
     let p = Palette::for_mode(mode);
-    let mut style = Style::default();
-
-    style.text_styles = [
-        (TextStyle::Small, FontId::new(11.5, FontFamily::Proportional)),
-        (TextStyle::Body, FontId::new(13.5, FontFamily::Proportional)),
-        (TextStyle::Button, FontId::new(13.0, semibold_family())),
-        (TextStyle::Heading, FontId::new(18.0, semibold_family())),
-        (TextStyle::Monospace, FontId::new(13.5, FontFamily::Monospace)),
-    ]
-    .into();
+    let mut style = Style {
+        text_styles: [
+            (
+                TextStyle::Small,
+                FontId::new(11.5, FontFamily::Proportional),
+            ),
+            (TextStyle::Body, FontId::new(13.5, FontFamily::Proportional)),
+            (TextStyle::Button, FontId::new(13.0, semibold_family())),
+            (TextStyle::Heading, FontId::new(18.0, semibold_family())),
+            (
+                TextStyle::Monospace,
+                FontId::new(13.5, FontFamily::Monospace),
+            ),
+        ]
+        .into(),
+        ..Style::default()
+    };
 
     let mut visuals = match mode {
         ThemeMode::Dark => Visuals::dark(),

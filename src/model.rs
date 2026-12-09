@@ -1,3 +1,5 @@
+//! Core data models for encrypted vault contents, settings, categories, and 30-day Recycle Bin.
+
 use chrono::{Local, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -9,32 +11,57 @@ pub const DEFAULT_CATEGORIES: &[&str] = &["Personal", "Work", "Social", "Finance
 pub const RECYCLE_BIN_RETENTION_DAYS: i64 = 30;
 const SECONDS_PER_DAY: i64 = 86_400;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ThemeMode {
-    Dark,
-    Light,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CategoryError {
+    Empty,
+    TooLong,
+    AlreadyExists(String),
+    CannotDeleteDefault,
+    NotFound,
 }
 
-impl Default for ThemeMode {
-    fn default() -> Self {
-        Self::Dark
+impl std::fmt::Display for CategoryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Empty => write!(f, "Category name cannot be empty."),
+            Self::TooLong => write!(f, "Category name must be 40 characters or fewer."),
+            Self::AlreadyExists(name) => write!(f, "Category '{name}' already exists."),
+            Self::CannotDeleteDefault => write!(f, "Default categories cannot be deleted."),
+            Self::NotFound => write!(f, "Category not found."),
+        }
     }
+}
+
+impl std::error::Error for CategoryError {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ThemeMode {
+    #[default]
+    Dark,
+    Light,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VaultSettings {
     #[serde(default)]
     pub theme: ThemeMode,
-    /// Inactivity timeout in minutes before auto-locking. 0 disables auto-lock.
+    /// Inactivity timeout in minutes before auto-locking. `0` disables auto-lock.
     #[serde(default = "default_auto_lock_minutes")]
     pub auto_lock_minutes: u32,
     /// Preferred browser for opening saved URLs.
     #[serde(default)]
     pub preferred_browser: BrowserChoice,
+    /// Seconds before automatically clearing copied passwords from clipboard. `0` disables auto-clear.
+    #[serde(default = "default_clipboard_clear_seconds")]
+    pub clipboard_clear_seconds: u32,
 }
 
-fn default_auto_lock_minutes() -> u32 {
+const fn default_auto_lock_minutes() -> u32 {
     5
+}
+
+const fn default_clipboard_clear_seconds() -> u32 {
+    30
 }
 
 impl Default for VaultSettings {
@@ -43,6 +70,7 @@ impl Default for VaultSettings {
             theme: ThemeMode::Dark,
             auto_lock_minutes: default_auto_lock_minutes(),
             preferred_browser: BrowserChoice::SystemDefault,
+            clipboard_clear_seconds: default_clipboard_clear_seconds(),
         }
     }
 }
@@ -112,11 +140,11 @@ impl PasswordEntry {
         self.updated_at = current_timestamp();
     }
 
-    pub fn is_deleted(&self) -> bool {
+    pub const fn is_deleted(&self) -> bool {
         self.deleted_at.is_some()
     }
 
-    /// Days remaining before permanent automatic deletion (0..=30).
+    /// Days remaining before permanent automatic deletion (`0..=30`).
     pub fn days_until_purge(&self, now_ts: i64) -> i64 {
         let Some(del_ts) = self.deleted_at else {
             return RECYCLE_BIN_RETENTION_DAYS;
@@ -143,12 +171,12 @@ pub struct VaultData {
     pub settings: VaultSettings,
 }
 
-fn default_version() -> u32 {
+const fn default_version() -> u32 {
     1
 }
 
 pub fn default_categories() -> Vec<String> {
-    DEFAULT_CATEGORIES.iter().map(|s| (*s).to_string()).collect()
+    DEFAULT_CATEGORIES.iter().map(|s| (*s).to_owned()).collect()
 }
 
 impl Default for VaultData {
@@ -182,7 +210,7 @@ impl Drop for VaultData {
 }
 
 impl VaultData {
-    /// Ensures at least one default category exists and every entry's category is listed.
+    /// Ensures default categories exist and every entry's category is registered.
     pub fn normalize(&mut self) {
         if self.categories.is_empty() {
             self.categories = default_categories();
@@ -204,50 +232,50 @@ impl VaultData {
         self.categories.extend(missing);
     }
 
-    pub fn add_category(&mut self, name: &str) -> Result<String, String> {
+    pub fn add_category(&mut self, name: &str) -> Result<String, CategoryError> {
         let trimmed = name.trim();
         if trimmed.is_empty() {
-            return Err("Category name cannot be empty.".to_string());
+            return Err(CategoryError::Empty);
         }
         if trimmed.len() > 40 {
-            return Err("Category name must be 40 characters or fewer.".to_string());
+            return Err(CategoryError::TooLong);
         }
         if self
             .categories
             .iter()
             .any(|c| c.eq_ignore_ascii_case(trimmed))
         {
-            return Err(format!("Category '{trimmed}' already exists."));
+            return Err(CategoryError::AlreadyExists(trimmed.to_owned()));
         }
-        let created = trimmed.to_string();
+        let created = trimmed.to_owned();
         self.categories.push(created.clone());
         Ok(created)
     }
 
-    /// Removes a custom category and moves its entries to the fallback category.
-    pub fn remove_category(&mut self, name: &str) -> Result<(), String> {
+    /// Removes a custom category and reassigns its entries to the fallback category.
+    pub fn remove_category(&mut self, name: &str) -> Result<(), CategoryError> {
         if DEFAULT_CATEGORIES
             .iter()
             .any(|d| d.eq_ignore_ascii_case(name))
         {
-            return Err("Default categories cannot be deleted.".to_string());
+            return Err(CategoryError::CannotDeleteDefault);
         }
         let Some(pos) = self
             .categories
             .iter()
             .position(|c| c.eq_ignore_ascii_case(name))
         else {
-            return Err("Category not found.".to_string());
+            return Err(CategoryError::NotFound);
         };
         self.categories.remove(pos);
         let fallback = self
             .categories
             .first()
             .cloned()
-            .unwrap_or_else(|| "Personal".to_string());
+            .unwrap_or_else(|| "Personal".to_owned());
         for entry in &mut self.entries {
             if entry.category.eq_ignore_ascii_case(name) {
-                entry.category = fallback.clone();
+                entry.category.clone_from(&fallback);
                 entry.touch();
             }
         }
@@ -255,7 +283,11 @@ impl VaultData {
     }
 
     pub fn move_to_trash(&mut self, id: &str) -> bool {
-        if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id && !e.is_deleted()) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.id == id && !e.is_deleted())
+        {
             entry.deleted_at = Some(Utc::now().timestamp());
             entry.favorite = false;
             entry.touch();
@@ -270,10 +302,14 @@ impl VaultData {
             .categories
             .first()
             .cloned()
-            .unwrap_or_else(|| "Personal".to_string());
+            .unwrap_or_else(|| "Personal".to_owned());
         let valid_categories = self.categories.clone();
 
-        if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id && e.is_deleted()) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.id == id && e.is_deleted())
+        {
             entry.deleted_at = None;
             if !valid_categories
                 .iter()
@@ -343,6 +379,7 @@ pub fn current_timestamp() -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -353,21 +390,21 @@ mod tests {
             "Recent".into(),
             "u1".into(),
             "p1".into(),
-            "".into(),
+            String::new(),
             "Personal".into(),
-            "".into(),
+            String::new(),
             true,
         );
         let mut old = PasswordEntry::new(
             "Expired".into(),
             "u2".into(),
             "p2".into(),
-            "".into(),
+            String::new(),
             "Personal".into(),
-            "".into(),
+            String::new(),
             false,
         );
-        let base_now = 1_800_000_000i64;
+        let base_now = 1_800_000_000_i64;
         fresh.deleted_at = Some(base_now - 29 * SECONDS_PER_DAY);
         old.deleted_at = Some(base_now - 30 * SECONDS_PER_DAY - 1);
 
