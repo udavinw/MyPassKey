@@ -7,6 +7,7 @@ use egui::{
     RichText, ScrollArea, Sense, Stroke, TextEdit, Vec2,
 };
 use rust_vault::model::ThemeMode;
+use rust_vault::{APP_COPYRIGHT_NOTICE, APP_WEBSITE_DISPLAY, APP_WEBSITE_URL};
 
 use crate::icons::{draw_app_logo, icon_button, paint_app_logo, paint_icon, Icon};
 use crate::theme::{semibold_family, Palette};
@@ -41,6 +42,48 @@ impl PasswordManagerApp {
                 });
             });
 
+        egui::TopBottomPanel::bottom("lock_footer")
+            .show_separator_line(false)
+            .frame(
+                Frame::new()
+                    .fill(p.bg_canvas)
+                    .inner_margin(Margin::symmetric(16, 12)),
+            )
+            .show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.horizontal(|ui| {
+                        let notice_text = format!("{APP_COPYRIGHT_NOTICE}  ·  ");
+                        let text_w = ui.fonts(|f| {
+                            f.layout_no_wrap(
+                                format!("{notice_text}{APP_WEBSITE_DISPLAY}"),
+                                FontId::new(11.5, FontFamily::Proportional),
+                                p.text_muted,
+                            )
+                            .size()
+                            .x
+                        });
+                        let pad = ((ui.available_width() - text_w) * 0.5).max(0.0);
+                        ui.add_space(pad);
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.label(RichText::new(notice_text).size(11.5).color(p.text_muted));
+                        let link = ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(APP_WEBSITE_DISPLAY)
+                                        .size(11.5)
+                                        .color(p.accent),
+                                )
+                                .sense(Sense::click()),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(APP_WEBSITE_URL);
+                        if link.clicked() {
+                            let _ = open::that(APP_WEBSITE_URL);
+                        }
+                    });
+                });
+            });
+
         egui::CentralPanel::default()
             .frame(Frame::new().fill(p.bg_canvas))
             .show(ctx, |ui| {
@@ -54,9 +97,27 @@ impl PasswordManagerApp {
                     ui.vertical_centered(|ui| {
                         ui.add_space(top_pad);
 
+                        let card_border = if self.theme_mode == ThemeMode::Light {
+                            p.border_strong
+                        } else {
+                            p.border_subtle
+                        };
+                        let card_shadow = egui::Shadow {
+                            offset: [0, 8],
+                            blur: 24,
+                            spread: 0,
+                            color: egui::Color32::from_black_alpha(
+                                if self.theme_mode == ThemeMode::Light {
+                                    28
+                                } else {
+                                    90
+                                },
+                            ),
+                        };
                         Frame::new()
                             .fill(p.bg_surface)
-                            .stroke(Stroke::new(1.0_f32, p.border_subtle))
+                            .stroke(Stroke::new(1.0_f32, card_border))
+                            .shadow(card_shadow)
                             .corner_radius(CornerRadius::same(14))
                             .inner_margin(Margin::same(28))
                             .show(ui, |ui| {
@@ -450,6 +511,14 @@ impl PasswordManagerApp {
                     pct,
                     FontId::new(11.5, FontFamily::Monospace),
                     mul_alpha(p.text_secondary, content_alpha),
+                );
+
+                painter.text(
+                    egui::pos2(center.x, rect.bottom() - 24.0),
+                    Align2::CENTER_CENTER,
+                    format!("{APP_COPYRIGHT_NOTICE}  ·  {APP_WEBSITE_DISPLAY}"),
+                    FontId::new(11.5, FontFamily::Proportional),
+                    mul_alpha(p.text_muted, content_alpha * 0.85),
                 );
             });
 

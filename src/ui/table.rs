@@ -72,19 +72,6 @@ impl PasswordManagerApp {
                                 .layout(Layout::left_to_right(Align::Center)),
                         );
                         left_ui.horizontal(|ui| {
-                            if show_menu_btn
-                                && icon_button(
-                                    ui,
-                                    Icon::Menu,
-                                    "Categories & Menu",
-                                    30.0,
-                                    p.text_secondary,
-                                    p.bg_hover,
-                                )
-                                .clicked()
-                            {
-                                self.drawer_open = !self.drawer_open;
-                            }
                             ui.label(
                                 RichText::new(&heading)
                                     .font(FontId::new(16.0, semibold_family()))
@@ -198,7 +185,13 @@ impl PasswordManagerApp {
 
                         let is_active =
                             self.search_dropdown_open && !self.search_query.trim().is_empty();
-                        let border_col = if is_active { p.accent } else { p.border_subtle };
+                        let border_col = if is_active {
+                            p.accent
+                        } else if self.theme_mode == ThemeMode::Light {
+                            p.border_strong
+                        } else {
+                            p.border_subtle
+                        };
                         ui.painter().rect(
                             search_rect,
                             CornerRadius::same(8),
@@ -546,6 +539,11 @@ impl PasswordManagerApp {
                                 ui.painter().line_segment(
                                     [row_rect.left_bottom(), row_rect.right_bottom()],
                                     Stroke::new(1.0_f32, p.accent_soft),
+                                );
+                            } else {
+                                ui.painter().line_segment(
+                                    [row_rect.left_bottom(), row_rect.right_bottom()],
+                                    Stroke::new(1.0_f32, mul_alpha(p.border_subtle, 0.55)),
                                 );
                             }
 

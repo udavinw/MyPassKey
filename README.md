@@ -37,3 +37,7 @@ cargo build --release
 ```
 
 The resulting `target\release\rust-vault.exe` is a single self-contained native Windows binary with embedded icon resources, LTO optimization, stripped symbols, and zero runtime dependencies.
+
+## Copyright
+
+Copyright © 2026 Developed by **Udavin Wijesundara** — [udavinwijesundara.com](https://udavinwijesundara.com)

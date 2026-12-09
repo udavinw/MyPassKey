@@ -44,7 +44,11 @@ impl PasswordManagerApp {
                 ui.painter().rect_filled(
                     screen,
                     CornerRadius::ZERO,
-                    Color32::from_black_alpha(110),
+                    Color32::from_black_alpha(if self.theme_mode == ThemeMode::Light {
+                        62
+                    } else {
+                        110
+                    }),
                 );
                 if resp.clicked() {
                     self.drawer_open = false;
@@ -111,23 +115,21 @@ impl PasswordManagerApp {
         let mut category_to_delete: Option<String> = None;
         let mut category_to_add: Option<String> = None;
         let mut trigger_new = false;
-        let mut trigger_theme = false;
         let mut trigger_generator = false;
-        let mut trigger_settings = false;
         let mut trigger_lock = false;
 
-        ui.horizontal(|ui| {
-            ui.add_space(2.0);
-            draw_app_logo(ui, self.logo_tex.as_ref(), 30.0, p);
-            ui.add_space(2.0);
-            ui.label(
-                RichText::new("RustVault")
-                    .font(FontId::new(15.5, semibold_family()))
-                    .color(p.text_primary),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if is_drawer
-                    && icon_button(
+        if is_drawer {
+            ui.horizontal(|ui| {
+                ui.add_space(2.0);
+                draw_app_logo(ui, self.logo_tex.as_ref(), 26.0, p);
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new("RustVault")
+                        .font(FontId::new(15.0, semibold_family()))
+                        .color(p.text_primary),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if icon_button(
                         ui,
                         Icon::Close,
                         "Close menu",
@@ -136,20 +138,13 @@ impl PasswordManagerApp {
                         p.bg_hover,
                     )
                     .clicked()
-                {
-                    self.drawer_open = false;
-                }
-                let (icon, tip) = match self.theme_mode {
-                    ThemeMode::Dark => (Icon::Sun, "Switch to Light theme"),
-                    ThemeMode::Light => (Icon::Moon, "Switch to Dark theme"),
-                };
-                if icon_button(ui, icon, tip, 28.0, p.text_secondary, p.bg_hover).clicked() {
-                    trigger_theme = true;
-                }
+                    {
+                        self.drawer_open = false;
+                    }
+                });
             });
-        });
-
-        ui.add_space(14.0);
+            ui.add_space(12.0);
+        }
 
         let new_btn = Button::new(
             RichText::new("+ New Entry")
@@ -349,17 +344,6 @@ impl PasswordManagerApp {
             }
             if sidebar_action_row(
                 ui,
-                "Settings",
-                None,
-                Icon::Sliders,
-                p.text_secondary,
-                p.bg_hover,
-                p,
-            ) {
-                trigger_settings = true;
-            }
-            if sidebar_action_row(
-                ui,
                 "Password Generator",
                 None,
                 Icon::Key,
@@ -399,19 +383,12 @@ impl PasswordManagerApp {
             }
         });
 
-        if trigger_theme {
-            self.toggle_theme();
-        }
         if trigger_new {
             self.start_new_entry();
         }
         if trigger_generator {
             self.generated_preview = generate_password(&self.generator_opts);
             self.show_generator_modal = true;
-            self.drawer_open = false;
-        }
-        if trigger_settings {
-            self.show_settings_modal = true;
             self.drawer_open = false;
         }
         if trigger_lock {

@@ -66,29 +66,29 @@ impl Palette {
                 pwd_symbol: Color32::from_rgb(244, 143, 177),
             },
             ThemeMode::Light => Self {
-                bg_canvas: Color32::from_rgb(244, 245, 248),
-                bg_sidebar: Color32::from_rgb(239, 240, 244),
-                bg_surface: Color32::from_rgb(255, 255, 255),
-                bg_row_alt: Color32::from_rgb(246, 248, 252),
-                bg_elevated: Color32::from_rgb(248, 249, 251),
-                bg_hover: Color32::from_rgb(231, 233, 239),
-                bg_selected: Color32::from_rgba_unmultiplied(0, 102, 204, 20),
-                bg_input: Color32::from_rgb(255, 255, 255),
-                border_subtle: Color32::from_rgb(226, 228, 234),
-                border_strong: Color32::from_rgb(202, 205, 214),
-                text_primary: Color32::from_rgb(22, 24, 29),
-                text_secondary: Color32::from_rgb(72, 75, 86),
-                text_muted: Color32::from_rgb(118, 122, 134),
-                accent: Color32::from_rgb(0, 102, 204),
-                accent_soft: Color32::from_rgba_unmultiplied(0, 102, 204, 20),
+                bg_canvas: Color32::from_rgb(237, 240, 245),
+                bg_sidebar: Color32::from_rgb(229, 233, 239),
+                bg_surface: Color32::from_rgb(247, 248, 250),
+                bg_row_alt: Color32::from_rgb(241, 244, 248),
+                bg_elevated: Color32::from_rgb(235, 239, 245),
+                bg_hover: Color32::from_rgb(222, 228, 238),
+                bg_selected: Color32::from_rgb(211, 229, 252),
+                bg_input: Color32::from_rgb(252, 253, 255),
+                border_subtle: Color32::from_rgb(206, 213, 224),
+                border_strong: Color32::from_rgb(168, 178, 194),
+                text_primary: Color32::from_rgb(24, 30, 41),
+                text_secondary: Color32::from_rgb(58, 67, 82),
+                text_muted: Color32::from_rgb(92, 102, 118),
+                accent: Color32::from_rgb(29, 100, 216),
+                accent_soft: Color32::from_rgb(219, 234, 254),
                 on_accent: Color32::WHITE,
-                success: Color32::from_rgb(24, 152, 60),
-                warning: Color32::from_rgb(198, 120, 0),
-                danger: Color32::from_rgb(215, 44, 38),
-                danger_soft: Color32::from_rgba_unmultiplied(215, 44, 38, 18),
-                star_gold: Color32::from_rgb(218, 158, 0),
-                pwd_digit: Color32::from_rgb(0, 102, 204),
-                pwd_symbol: Color32::from_rgb(194, 54, 102),
+                success: Color32::from_rgb(18, 128, 66),
+                warning: Color32::from_rgb(176, 102, 0),
+                danger: Color32::from_rgb(198, 40, 40),
+                danger_soft: Color32::from_rgb(252, 224, 224),
+                star_gold: Color32::from_rgb(196, 134, 0),
+                pwd_digit: Color32::from_rgb(24, 96, 204),
+                pwd_symbol: Color32::from_rgb(180, 38, 96),
             },
         }
     }
@@ -206,18 +206,26 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) -> Palette {
     visuals.override_text_color = Some(p.text_primary);
     visuals.selection.bg_fill = p.accent_soft;
     visuals.selection.stroke = Stroke::new(1.0_f32, p.accent);
+    visuals.text_cursor.stroke = Stroke::new(2.0_f32, p.accent);
     visuals.hyperlink_color = p.accent;
     visuals.warn_fg_color = p.warning;
     visuals.error_fg_color = p.danger;
 
+    let is_light = mode == ThemeMode::Light;
+    let control_border = if is_light {
+        p.border_strong
+    } else {
+        p.border_subtle
+    };
+
     visuals.window_corner_radius = CornerRadius::same(12);
     visuals.menu_corner_radius = CornerRadius::same(8);
-    visuals.window_stroke = Stroke::new(1.0_f32, p.border_subtle);
+    visuals.window_stroke = Stroke::new(1.0_f32, control_border);
     visuals.window_shadow = Shadow {
         offset: [0, 10],
         blur: 28,
         spread: 0,
-        color: Color32::from_black_alpha(if mode == ThemeMode::Dark { 120 } else { 26 }),
+        color: Color32::from_black_alpha(if is_light { 44 } else { 120 }),
     };
 
     let cr = CornerRadius::same(7);
@@ -229,7 +237,7 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) -> Palette {
 
     visuals.widgets.inactive.bg_fill = p.bg_elevated;
     visuals.widgets.inactive.weak_bg_fill = p.bg_elevated;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border_subtle);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, control_border);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
     visuals.widgets.inactive.corner_radius = cr;
 

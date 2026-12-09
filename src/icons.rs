@@ -81,6 +81,8 @@ pub enum Icon {
     Refresh,
     Grid,
     Folder,
+    Import,
+    Export,
 }
 
 /// Clean icon-only ghost button with smooth hover surface and tooltip.
@@ -318,6 +320,40 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                     pt(0.86, 0.34),
                     pt(0.86, 0.80),
                     pt(0.14, 0.80),
+                ],
+                stroke,
+            ));
+        }
+        Icon::Import => {
+            // Downward arrow into open tray
+            painter.line_segment([pt(0.50, 0.14), pt(0.50, 0.62)], stroke);
+            painter.add(egui::Shape::line(
+                vec![pt(0.32, 0.44), pt(0.50, 0.62), pt(0.68, 0.44)],
+                stroke,
+            ));
+            painter.add(egui::Shape::line(
+                vec![
+                    pt(0.18, 0.64),
+                    pt(0.18, 0.84),
+                    pt(0.82, 0.84),
+                    pt(0.82, 0.64),
+                ],
+                stroke,
+            ));
+        }
+        Icon::Export => {
+            // Upward arrow out of open tray
+            painter.line_segment([pt(0.50, 0.60), pt(0.50, 0.14)], stroke);
+            painter.add(egui::Shape::line(
+                vec![pt(0.32, 0.32), pt(0.50, 0.14), pt(0.68, 0.32)],
+                stroke,
+            ));
+            painter.add(egui::Shape::line(
+                vec![
+                    pt(0.18, 0.64),
+                    pt(0.18, 0.84),
+                    pt(0.82, 0.84),
+                    pt(0.82, 0.64),
                 ],
                 stroke,
             ));

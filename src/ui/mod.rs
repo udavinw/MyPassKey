@@ -4,6 +4,7 @@ mod lock_screen;
 mod modals;
 mod sidebar;
 mod table;
+mod top_nav;
 mod widgets;
 
 use std::path::PathBuf;
@@ -1360,6 +1361,11 @@ impl PasswordManagerApp {
             return;
         }
 
+        self.render_top_nav_bar(ctx, p, !show_permanent_sidebar);
+        if self.session.is_none() {
+            return;
+        }
+
         if show_permanent_sidebar {
             self.render_sidebar_column(ctx, p);
         }
@@ -1391,7 +1397,11 @@ impl PasswordManagerApp {
                     ui.painter().rect_filled(
                         screen,
                         CornerRadius::ZERO,
-                        Color32::from_black_alpha(95),
+                        Color32::from_black_alpha(if self.theme_mode == ThemeMode::Light {
+                            58
+                        } else {
+                            105
+                        }),
                     );
                     if resp.clicked()
                         && self.editor_form.is_none()

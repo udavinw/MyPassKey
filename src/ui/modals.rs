@@ -12,6 +12,7 @@ use rust_vault::browser::BrowserChoice;
 use rust_vault::model::ThemeMode;
 use rust_vault::password_gen::generate_password;
 use rust_vault::storage::ImportMode;
+use rust_vault::{APP_COPYRIGHT_NOTICE, APP_WEBSITE_DISPLAY, APP_WEBSITE_URL};
 
 use crate::icons::{icon_button, Icon};
 use crate::theme::{semibold_family, Palette};
@@ -834,6 +835,7 @@ impl PasswordManagerApp {
         let mut trigger_save_as = false;
         let mut trigger_export_data = false;
         let mut trigger_import_data = false;
+        let mut trigger_open_website = false;
         let mut trigger_switch_vault = false;
         let mut trigger_change_pw = false;
 
@@ -1114,6 +1116,39 @@ impl PasswordManagerApp {
                             trigger_switch_vault = true;
                         }
                     });
+
+                    subtle_divider(ui, p);
+                    section_heading(ui, "ABOUT", p);
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!("RustVault v{}", env!("CARGO_PKG_VERSION")))
+                            .font(FontId::new(13.0, semibold_family()))
+                            .color(p.text_primary),
+                    );
+                    ui.add_space(2.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(
+                            RichText::new(APP_COPYRIGHT_NOTICE)
+                                .size(12.0)
+                                .color(p.text_secondary),
+                        );
+                        ui.label(RichText::new("·").size(12.0).color(p.text_muted));
+                        let site_resp = ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(APP_WEBSITE_DISPLAY)
+                                        .size(12.0)
+                                        .color(p.accent),
+                                )
+                                .sense(Sense::click()),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(APP_WEBSITE_URL);
+                        if site_resp.clicked() {
+                            trigger_open_website = true;
+                        }
+                    });
                 });
             });
 
@@ -1176,6 +1211,9 @@ impl PasswordManagerApp {
         }
         if trigger_change_pw && !busy_rekey {
             self.handle_change_master_password();
+        }
+        if trigger_open_website {
+            self.open_url(APP_WEBSITE_URL);
         }
     }
 

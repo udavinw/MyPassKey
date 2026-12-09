@@ -8,3 +8,9 @@ pub mod crypto;
 pub mod model;
 pub mod password_gen;
 pub mod storage;
+
+/// Developer / copyright attribution constants.
+pub const APP_AUTHOR: &str = "Udavin Wijesundara";
+pub const APP_COPYRIGHT_NOTICE: &str = "© 2026 Developed by Udavin Wijesundara";
+pub const APP_WEBSITE_DISPLAY: &str = "udavinwijesundara.com";
+pub const APP_WEBSITE_URL: &str = "https://udavinwijesundara.com";
