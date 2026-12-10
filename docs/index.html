@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MyPassKey — Fast, Offline Encrypted Password Manager for Windows</title>
+    <meta
+      name="description"
+      content="Download MyPassKey v1.0.0 — a pure-Rust, 100% offline Windows desktop password manager secured with app-bound Argon2id and AES-256-GCM encryption."
+    />
+    <link rel="icon" href="favicon.ico" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="nav">
+      <div class="container nav-inner">
+        <a href="#" class="brand">
+          <img src="logo.png" alt="MyPassKey logo" />
+          <span>MyPassKey</span>
+          <span class="version-pill">v1.0.0</span>
+        </a>
+        <nav class="nav-links" aria-label="Primary">
+          <a href="#features">Features</a>
+          <a href="#security">Security</a>
+          <a href="#download">Download</a>
+          <a
+            href="https://github.com/udavinw/passwordManegerRust"
+            target="_blank"
+            rel="noopener noreferrer"
+            >GitHub</a
+          >
+          <a href="#download" class="nav-cta">Download v1.0</a>
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div class="hero-glow" aria-hidden="true"></div>
+        <div class="container">
+          <img src="logo.png" alt="MyPassKey Shield Key" class="hero-logo" />
+          <div class="eyebrow">
+            <span class="dot" aria-hidden="true"></span>
+            <span>Release v1.0.0 · Windows 10 / 11 (64-bit) · 100% Offline</span>
+          </div>
+          <h1>Your passwords, sealed on your device.</h1>
+          <p class="hero-sub">
+            MyPassKey is a fast, native desktop password manager built in pure Rust.
+            Every credential is encrypted locally with app-bound Argon2id and AES-256-GCM —
+            no cloud accounts, no subscriptions, and zero telemetry.
+          </p>
+
+          <div class="cta-group">
+            <a
+              id="hero-setup-btn"
+              class="btn btn-primary"
+              href="https://github.com/udavinw/passwordManegerRust/releases/download/v1.0.0/MyPassKey-Setup-1.0.0-x64.exe"
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+              <span>Download Windows Installer</span>
+            </a>
+            <a
+              id="hero-zip-btn"
+              class="btn btn-secondary"
+              href="https://github.com/udavinw/passwordManegerRust/releases/download/v1.0.0/MyPassKey-v1.0.0-windows-x64.zip"
+            >
+              <span>Portable Edition (.zip)</span>
+            </a>
+          </div>
+
+          <div class="hero-meta">
+            <span>Windows x64 Native Binary</span>
+            <span>·</span>
+            <span id="meta-size">~3.9 MB Installer</span>
+            <span>·</span>
+            <span>Zero Runtime Dependencies</span>
+            <span>·</span>
+            <a href="#verify" style="color: #a5aaff;">SHA-256 Checksums</a>
+          </div>
+
+          <!-- Clean UI Preview -->
+          <div class="preview-wrap" aria-label="MyPassKey workspace preview">
+            <div class="preview-topbar">
+              <div class="preview-brand">
+                <img src="logo.png" alt="" />
+                <span>MyPassKey</span>
+              </div>
+              <div class="preview-search">
+                <span>Search vault…</span>
+                <span class="mono">Ctrl K</span>
+              </div>
+              <div class="preview-actions">
+                <span>Generator</span>
+                <span>Import</span>
+                <span>Export</span>
+                <span>Settings</span>
+                <span class="preview-new">+ New item</span>
+              </div>
+            </div>
+            <div class="preview-body">
+              <aside class="preview-sidebar">
+                <div class="preview-nav-item active">
+                  <span>All items</span><span>4</span>
+                </div>
+                <div class="preview-nav-item">
+                  <span>Favorites</span><span>2</span>
+                </div>
+                <div class="preview-health">
+                  <div class="preview-health-top">
+                    <span>Vault health</span>
+                    <strong style="color: var(--success);">100%</strong>
+                  </div>
+                  <div class="preview-health-bar"></div>
+                </div>
+                <div class="preview-nav-item"><span>Personal</span><span>2</span></div>
+                <div class="preview-nav-item"><span>Work</span><span>1</span></div>
+                <div class="preview-nav-item"><span>Finance</span><span>1</span></div>
+                <div class="preview-nav-item" style="margin-top: 12px;">
+                  <span>Recycle Bin</span><span>0</span>
+                </div>
+              </aside>
+              <div style="overflow-x: auto;">
+                <table class="preview-table">
+                  <thead>
+                    <tr>
+                      <th>Title ↑</th>
+                      <th>User Name</th>
+                      <th>Password</th>
+                      <th>URL</th>
+                      <th>Notes</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr class="selected">
+                      <td><strong>GitHub</strong></td>
+                      <td>dev@udavinwijesundara.com</td>
+                      <td class="mono muted">••••••••</td>
+                      <td class="url">https://github.com</td>
+                      <td class="muted">2FA recovery saved</td>
+                    </tr>
+                    <tr>
+                      <td><strong>Gmail</strong></td>
+                      <td>hello@gmail.com</td>
+                      <td class="mono muted">••••••••</td>
+                      <td class="url">https://mail.google.com</td>
+                      <td class="muted">Primary inbox</td>
+                    </tr>
+                    <tr>
+                      <td><strong>Cloudflare</strong></td>
+                      <td>admin@udavinwijesundara.com</td>
+                      <td class="mono muted">••••••••</td>
+                      <td class="url">https://dash.cloudflare.com</td>
+                      <td class="muted">DNS &amp; edge</td>
+                    </tr>
+                    <tr>
+                      <td><strong>Online Banking</strong></td>
+                      <td>personal.vault</td>
+                      <td class="mono muted">••••••••</td>
+                      <td class="url">https://bank.example.com</td>
+                      <td class="muted">Hardware token</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div class="preview-status">
+              <span><span class="ok">Encrypted locally</span> · AES-256-GCM · Argon2id · vault.mpk</span>
+              <span>Double-click User/Pass to copy · Double-click URL to open</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="features">
+        <div class="container">
+          <div class="section-header">
+            <div class="section-kicker">Built for Speed &amp; Daily Use</div>
+            <h2>Everything you expect from a modern vault</h2>
+            <p>
+              Designed for instant keyboard-first workflows without Electron bloat or
+              cloud lock-in.
+            </p>
+          </div>
+          <div class="grid-3">
+            <article class="card">
+              <div class="card-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/></svg>
+              </div>
+              <h3>5-Column Sortable Table</h3>
+              <p>
+                View Title, User Name, Password, URL, and Notes at a glance. Double-click
+                credentials to copy, or double-click any URL to launch in your chosen browser.
+              </p>
+            </article>
+            <article class="card">
+              <div class="card-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+              </div>
+              <h3>Auto-Generated Passwords</h3>
+              <p>
+                Every new entry automatically generates a strong CSPRNG password with live
+                entropy scoring and one-click regeneration.
+              </p>
+            </article>
+            <article class="card">
+              <div class="card-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+              </div>
+              <h3>Vault Health Monitor</h3>
+              <p>
+                Automatically flags weak and reused passwords across your vault so you can
+                tighten security in seconds.
+              </p>
+            </article>
+            <article class="card">
+              <div class="card-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+              </div>
+              <h3>Encrypted Export &amp; Restore</h3>
+              <p>
+                Export portable <code class="mono">.mpkbackup</code> archives encrypted with
+                your Master Password — unreadable outside MyPassKey, with Merge or Replace restore.
+              </p>
+            </article>
+            <article class="card">
+              <div class="card-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+              </div>
+              <h3>30-Day Recycle Bin</h3>
+              <p>
+                Confirmation prompts protect records and categories from accidental clicks,
+                while deleted records remain recoverable for 30 days.
+              </p>
+            </article>
+            <article class="card">
+              <div class="card-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/></svg>
+              </div>
+              <h3>Light &amp; Dark Themes + Custom Paths</h3>
+              <p>
+                Save your <code class="mono">.mpk</code> vault anywhere (Documents, USB, or
+                sync folder) and toggle between Midnight Dark and glare-free Daylight Light.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="security">
+        <div class="container">
+          <div class="security-box">
+            <div class="section-header" style="margin-bottom: 32px;">
+              <div class="section-kicker">Zero-Knowledge Cryptography</div>
+              <h2>Engineered in pure Rust with zero unsafe code</h2>
+              <p>
+                Built with <code class="mono">unsafe_code = "forbid"</code>, constant-time key
+                checks, and audited RustCrypto crates.
+              </p>
+            </div>
+            <div class="spec-grid">
+              <div class="spec-item">
+                <div class="spec-label">Key Derivation</div>
+                <h4>App-Bound Argon2id (RFC 9106)</h4>
+                <p>
+                  64 MiB memory cost, 3 iterations, 1 lane, fresh 16-byte OS CSPRNG salt, and
+                  an internal 256-bit application domain key (<code class="mono">K</code>).
+                </p>
+              </div>
+              <div class="spec-item">
+                <div class="spec-label">Authenticated Encryption</div>
+                <h4>AES-256-GCM AEAD</h4>
+                <p>
+                  Fresh 96-bit random nonce on every write. All 36 header bytes (magic, KDF
+                  parameters, salt) are authenticated as Associated Data (AAD).
+                </p>
+              </div>
+              <div class="spec-item">
+                <div class="spec-label">Memory &amp; Clipboard Safety</div>
+                <h4>Zeroize + Auto-Clear + Auto-Lock</h4>
+                <p>
+                  Keys and decrypted entries are zeroed in RAM on lock/exit. Copied passwords
+                  auto-clear after 30s, and idle vaults auto-lock automatically.
+                </p>
+              </div>
+              <div class="spec-item">
+                <div class="spec-label">Crash-Safe Storage</div>
+                <h4>Atomic File Replacement</h4>
+                <p>
+                  Writes go to a sibling <code class="mono">.tmp</code> file with
+                  <code class="mono">sync_all()</code> before replacing your
+                  <code class="mono">.mpk</code> vault — preventing corruption on power loss.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="download">
+        <div class="container">
+          <div class="section-header">
+            <div class="section-kicker">Public Release v1.0.0</div>
+            <h2>Download MyPassKey for Windows</h2>
+            <p>
+              Choose the guided Windows Setup wizard or the no-install Portable ZIP edition.
+            </p>
+          </div>
+
+          <div class="download-grid">
+            <div class="dl-card featured">
+              <div>
+                <div class="dl-top">
+                  <h3>Windows Setup Installer</h3>
+                  <span class="badge-rec">Recommended</span>
+                </div>
+                <p style="color: var(--text-secondary); font-size: 0.9rem;">
+                  Standard Next → Install wizard with Start Menu &amp; Desktop shortcuts and
+                  clean Windows uninstaller.
+                </p>
+                <ul class="dl-list">
+                  <li>Install for current user (no admin needed) or all users</li>
+                  <li>Stores default vault safely in <code class="mono">%APPDATA%\MyPassKey</code></li>
+                  <li>File: <code class="mono">MyPassKey-Setup-1.0.0-x64.exe</code> (<span id="setup-size">3.86 MB</span>)</li>
+                </ul>
+              </div>
+              <div>
+                <a
+                  class="btn btn-primary"
+                  style="width: 100%; margin-bottom: 12px;"
+                  href="https://github.com/udavinw/passwordManegerRust/releases/download/v1.0.0/MyPassKey-Setup-1.0.0-x64.exe"
+                >
+                  Download Setup (.exe)
+                </a>
+                <div class="hash-box" id="verify">
+                  <span class="mono hash-val" id="hash-setup" title="SHA-256">SHA-256: ff04a96e64f6a26e32a6747fe7db0a30dfbe9708a64308fcbc1c8554582b5106</span>
+                  <button class="copy-btn" type="button" data-copy="ff04a96e64f6a26e32a6747fe7db0a30dfbe9708a64308fcbc1c8554582b5106">Copy</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="dl-card">
+              <div>
+                <div class="dl-top">
+                  <h3>Portable Edition</h3>
+                  <span class="version-pill">No Install</span>
+                </div>
+                <p style="color: var(--text-secondary); font-size: 0.9rem;">
+                  Single standalone executable inside a ZIP archive — ideal for USB drives or
+                  running without modifying Windows.
+                </p>
+                <ul class="dl-list">
+                  <li>Extract anywhere and launch <code class="mono">MyPassKey.exe</code></li>
+                  <li>Auto-detects a portable <code class="mono">vault.mpk</code> beside the exe</li>
+                  <li>File: <code class="mono">MyPassKey-v1.0.0-windows-x64.zip</code> (<span id="zip-size">2.32 MB</span>)</li>
+                </ul>
+              </div>
+              <div>
+                <a
+                  class="btn btn-secondary"
+                  style="width: 100%; margin-bottom: 12px;"
+                  href="https://github.com/udavinw/passwordManegerRust/releases/download/v1.0.0/MyPassKey-v1.0.0-windows-x64.zip"
+                >
+                  Download Portable (.zip)
+                </a>
+                <div class="hash-box">
+                  <span class="mono hash-val" id="hash-zip" title="SHA-256">SHA-256: e0eb95d841340a553967ef22fd45db41d99840f5dd6e6b920cf6f23c9b9d9757</span>
+                  <button class="copy-btn" type="button" data-copy="e0eb95d841340a553967ef22fd45db41d99840f5dd6e6b920cf6f23c9b9d9757">Copy</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="notice-card">
+            <strong>Windows SmartScreen Note:</strong> Because MyPassKey is an independent
+            open-source release without a paid Authenticode EV certificate, Windows Defender
+            SmartScreen may show a one-time <em>"Windows protected your PC"</em> prompt on
+            first launch. Click <strong>More info → Run anyway</strong>, and optionally verify
+            your download against the SHA-256 hash above:
+            <div class="verify-cmd">
+              <code class="mono">Get-FileHash .\MyPassKey-Setup-1.0.0-x64.exe -Algorithm SHA256</code>
+              <button
+                class="copy-btn"
+                type="button"
+                data-copy="Get-FileHash .\MyPassKey-Setup-1.0.0-x64.exe -Algorithm SHA256"
+              >
+                Copy
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="container footer-inner">
+        <div>
+          &copy; 2026 Developed by
+          <a href="https://udavinwijesundara.com" target="_blank" rel="noopener noreferrer" style="color: var(--text-primary); font-weight: 600;">
+            Udavin Wijesundara
+          </a>
+          ·
+          <a href="https://udavinwijesundara.com" target="_blank" rel="noopener noreferrer" style="color: #a5aaff;">
+            udavinwijesundara.com
+          </a>
+        </div>
+        <div class="footer-links">
+          <a href="https://github.com/udavinw/passwordManegerRust" target="_blank" rel="noopener noreferrer">Source Code</a>
+          <a href="https://github.com/udavinw/passwordManegerRust/releases/tag/v1.0.0" target="_blank" rel="noopener noreferrer">Release v1.0.0</a>
+          <a href="https://github.com/udavinw/passwordManegerRust/releases/download/v1.0.0/SHA256SUMS.txt" target="_blank" rel="noopener noreferrer">SHA256SUMS.txt</a>
+        </div>
+      </div>
+    </footer>
+
+    <script>
+      document.querySelectorAll(".copy-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const text = btn.getAttribute("data-copy");
+          if (!text) return;
+          try {
+            await navigator.clipboard.writeText(text);
+            const prev = btn.textContent;
+            btn.textContent = "Copied!";
+            setTimeout(() => (btn.textContent = prev), 1800);
+          } catch (_) {
+            btn.textContent = "Copy manually";
+          }
+        });
+      });
+    </script>
+  </body>
+</html>

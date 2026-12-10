@@ -6,6 +6,9 @@
 #define MyAppPublisher "Udavin Wijesundara"
 #define MyAppURL "https://udavinwijesundara.com"
 #define MyAppExeName "MyPassKey.exe"
+#ifndef MyAppSourceExe
+  #define MyAppSourceExe "..\target\release\mypasskey.exe"
+#endif
 
 [Setup]
 AppId={{6C3A9E41-5D2B-48F7-A119-7F0E4C8B2D55}
@@ -55,7 +58,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
-Source: "..\target\release\mypasskey.exe"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
+Source: "{#MyAppSourceExe}"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
 Source: "..\dist\MyPassKey-v{#MyAppVersion}-windows-x64\QUICK_START.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

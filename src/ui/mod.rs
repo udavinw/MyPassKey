@@ -245,9 +245,11 @@ impl EntryForm {
         }
     }
 
-    pub(super) fn new_with_category(category: String) -> Self {
+    pub(super) fn new_with_category(category: String, initial_password: String) -> Self {
         Self {
             category,
+            password: initial_password,
+            show_password: true,
             needs_title_focus: true,
             ..Self::default()
         }
@@ -834,8 +836,9 @@ impl PasswordManagerApp {
                 .and_then(|s| s.data.categories.first().cloned())
                 .unwrap_or_else(|| "Personal".to_owned()),
         };
+        let initial_password = generate_password(&self.generator_opts);
         self.viewing_entry_id = None;
-        self.editor_form = Some(EntryForm::new_with_category(default_cat));
+        self.editor_form = Some(EntryForm::new_with_category(default_cat, initial_password));
         self.pending_delete = None;
         self.drawer_open = false;
     }
