@@ -6,8 +6,8 @@ fn main() {
     {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/icon.ico");
-        res.set("ProductName", "RustVault");
-        res.set("FileDescription", "RustVault — Encrypted Password Manager");
+        res.set("ProductName", "MyPassKey");
+        res.set("FileDescription", "MyPassKey — Encrypted Password Manager");
         res.set("CompanyName", "Udavin Wijesundara");
         res.set(
             "LegalCopyright",
@@ -19,8 +19,8 @@ fn main() {
         );
         res.set("ProductVersion", env!("CARGO_PKG_VERSION"));
         res.set("FileVersion", env!("CARGO_PKG_VERSION"));
-        res.set("OriginalFilename", "rust-vault.exe");
-        res.set("InternalName", "RustVault");
+        res.set("OriginalFilename", "MyPassKey.exe");
+        res.set("InternalName", "MyPassKey");
         if let Err(e) = res.compile() {
             println!("cargo:warning=Could not embed Windows icon resource: {e}");
         }

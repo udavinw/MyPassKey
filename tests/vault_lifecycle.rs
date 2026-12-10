@@ -1,21 +1,21 @@
-//! Integration tests exercising the public `rust_vault` library API end-to-end.
+//! Integration tests exercising the public `mypasskey` library API end-to-end.
 
 #![allow(clippy::unwrap_used)]
 
 use std::fs;
 
-use rust_vault::crypto::BACKUP_MAGIC;
-use rust_vault::model::{PasswordEntry, VaultData};
-use rust_vault::storage::{
+use mypasskey::crypto::BACKUP_MAGIC;
+use mypasskey::model::{PasswordEntry, VaultData};
+use mypasskey::storage::{
     apply_imported_vault, change_master_password, create_new_vault, export_encrypted_data,
     read_encrypted_import, save_session, unlock_vault, ImportMode, VaultError,
 };
 
 #[test]
 fn full_vault_export_import_rekey_and_recycle_bin_lifecycle() {
-    let dir = std::env::temp_dir().join(format!("rust_vault_it_{}", uuid::Uuid::new_v4()));
-    let vault_path = dir.join("wallet").join("prod.rvault");
-    let export_path = dir.join("exports").join("backup.rvbackup");
+    let dir = std::env::temp_dir().join(format!("mypasskey_it_{}", uuid::Uuid::new_v4()));
+    let vault_path = dir.join("wallet").join("prod.mpk");
+    let export_path = dir.join("exports").join("backup.mpkbackup");
 
     // 1. Create vault at custom nested directory and store entries
     let mut session = create_new_vault(&vault_path, "ProdMaster#2026").unwrap();
@@ -33,7 +33,7 @@ fn full_vault_export_import_rekey_and_recycle_bin_lifecycle() {
     session.data.entries.push(entry);
     save_session(&vault_path, &session).unwrap();
 
-    // 2. Export requires exact Master / Admin password and produces unreadable .rvbackup
+    // 2. Export requires exact Master / Admin password and produces unreadable .mpkbackup
     assert!(matches!(
         export_encrypted_data(&export_path, &session, "WrongAdminPass"),
         Err(VaultError::IncorrectPassword)

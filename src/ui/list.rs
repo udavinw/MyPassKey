@@ -1,0 +1,1220 @@
+//! Full-width 5-column sortable records table with per-cell double-click actions
+//! (copy username/password, open URL in selected browser, view details modal),
+//! plus the global search dropdown anchored to the top-bar search field.
+
+use chrono::Utc;
+use egui::{
+    Align, Align2, ComboBox, CornerRadius, FontFamily, FontId, Frame, Id, Key, Layout, Margin,
+    Rect, RichText, ScrollArea, Sense, Stroke, Vec2,
+};
+use mypasskey::browser::BrowserChoice;
+use mypasskey::model::{PasswordEntry, RECYCLE_BIN_RETENTION_DAYS};
+
+use crate::icons::{icon_button, paint_icon, Icon};
+use crate::theme::{bold_family, semibold_family, Palette, RADIUS_LG, RADIUS_MD};
+
+use super::widgets::{
+    domain_of, hline, mul_alpha, paint_avatar, paint_icon_tile, paint_pill_right,
+    paint_text_truncated, Btn, Tone,
+};
+use super::{CategoryFilter, PasswordManagerApp, SortColumn, ToastKind};
+
+type CopyAction = (String, &'static str, bool, String);
+
+#[derive(Default)]
+struct ListActions {
+    select: Option<String>,
+    view: Option<String>,
+    copy: Option<CopyAction>,
+    open_url: Option<String>,
+    edit: Option<PasswordEntry>,
+    toggle_fav: Option<String>,
+    trash: Option<String>,
+    restore: Option<String>,
+    delete_forever: Option<String>,
+    empty_bin: bool,
+    sort: Option<SortColumn>,
+    new_entry: bool,
+    set_browser: Option<BrowserChoice>,
+}
+
+impl PasswordManagerApp {
+    pub(super) fn render_list_panel(
+        &mut self,
+        ctx: &egui::Context,
+        p: &Palette,
+        filtered: &[PasswordEntry],
+    ) {
+        let frame = Frame::new().fill(p.bg_canvas).inner_margin(Margin::ZERO);
+        let mut acts = ListActions::default();
+
+        egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+            self.table_contents(ui, p, filtered, &mut acts);
+        });
+
+        self.apply_list_actions(acts);
+    }
+
+    fn table_contents(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        filtered: &[PasswordEntry],
+        acts: &mut ListActions,
+    ) {
+        let is_bin = self.filter == CategoryFilter::RecycleBin;
+        let now_ts = Utc::now().timestamp();
+        let current_browser = self.preferred_browser();
+        let browser_short = current_browser.short_label();
+        let browser_options = self.installed_browsers.clone();
+        let selected_entry = self
+            .selected_entry_id
+            .as_ref()
+            .and_then(|id| filtered.iter().find(|e| &e.id == id).cloned());
+
+        // ---- Header Toolbar -----------------------------------------------
+        Frame::new()
+            .fill(p.bg_surface)
+            .inner_margin(Margin {
+                left: 18,
+                right: 16,
+                top: 12,
+                bottom: 12,
+            })
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(self.filter.heading())
+                            .font(FontId::new(17.0, bold_family()))
+                            .color(p.text_primary),
+                    );
+                    ui.label(
+                        RichText::new(filtered.len().to_string())
+                            .size(12.5)
+                            .color(p.text_muted),
+                    );
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+
+                        let mut browser_val = current_browser.clone();
+                        ComboBox::from_id_salt("toolbar_browser_picker")
+                            .selected_text(format!("Browser: {}", browser_val.short_label()))
+                            .width(138.0)
+                            .show_ui(ui, |ui| {
+                                for b in &browser_options {
+                                    if ui
+                                        .selectable_label(browser_val == *b, b.label())
+                                        .clicked()
+                                    {
+                                        browser_val = b.clone();
+                                        acts.set_browser = Some(b.clone());
+                                    }
+                                }
+                                if matches!(browser_val, BrowserChoice::Custom(_)) {
+                                    let _ = ui.selectable_label(true, browser_val.label());
+                                }
+                            });
+
+                        if let Some(sel) = &selected_entry {
+                            if is_bin {
+                                if Btn::danger_soft("Delete forever")
+                                    .small()
+                                    .icon(Icon::Trash)
+                                    .show(ui, p)
+                                    .clicked()
+                                {
+                                    acts.delete_forever = Some(sel.id.clone());
+                                }
+                                if Btn::primary("Restore")
+                                    .small()
+                                    .icon(Icon::Restore)
+                                    .show(ui, p)
+                                    .clicked()
+                                {
+                                    acts.restore = Some(sel.id.clone());
+                                }
+                                if Btn::secondary("View").small().show(ui, p).clicked() {
+                                    acts.view = Some(sel.id.clone());
+                                }
+                            } else {
+                                if icon_button(
+                                    ui,
+                                    Icon::Trash,
+                                    "Move selected record to Recycle Bin",
+                                    28.0,
+                                    p.text_muted,
+                                    p.danger_soft,
+                                )
+                                .clicked()
+                                {
+                                    acts.trash = Some(sel.id.clone());
+                                }
+                                if Btn::secondary("Edit")
+                                    .small()
+                                    .icon(Icon::Pencil)
+                                    .show(ui, p)
+                                    .clicked()
+                                {
+                                    acts.edit = Some(sel.clone());
+                                }
+                                if Btn::secondary("View").small().show(ui, p).clicked() {
+                                    acts.view = Some(sel.id.clone());
+                                }
+                            }
+                        }
+                    });
+                });
+
+                if is_bin {
+                    ui.add_space(10.0);
+                    Frame::new()
+                        .fill(p.bg_elevated)
+                        .stroke(Stroke::new(1.0_f32, p.border_subtle))
+                        .corner_radius(CornerRadius::same(RADIUS_MD))
+                        .inner_margin(Margin::symmetric(12, 9))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                let (ir, _) =
+                                    ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                                paint_icon(ui.painter(), ir, Icon::Clock, p.text_muted);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!(
+                                            "Items are erased after {RECYCLE_BIN_RETENTION_DAYS} days."
+                                        ))
+                                        .size(12.0)
+                                        .color(p.text_secondary),
+                                    )
+                                    .truncate(),
+                                );
+                                if !filtered.is_empty() {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if self.confirm_empty_bin {
+                                            if Btn::danger("Erase all")
+                                                .small()
+                                                .show(ui, p)
+                                                .clicked()
+                                            {
+                                                acts.empty_bin = true;
+                                            }
+                                            if Btn::ghost("Cancel").small().show(ui, p).clicked() {
+                                                self.confirm_empty_bin = false;
+                                            }
+                                        } else if Btn::danger_soft("Empty bin")
+                                            .small()
+                                            .show(ui, p)
+                                            .clicked()
+                                        {
+                                            self.confirm_empty_bin = true;
+                                        }
+                                    });
+                                }
+                            });
+                        });
+                }
+            });
+        hline(ui, p.border_subtle);
+
+        // ---- Empty state --------------------------------------------------
+        if filtered.is_empty() {
+            self.list_empty_state(ui, p, acts);
+            return;
+        }
+
+        // ---- Responsive 5-Column Geometry ---------------------------------
+        let table_w = ui.available_width();
+        let show_notes = table_w >= 680.0;
+        let (w_title, w_user, w_pass, w_url, w_notes) = if show_notes {
+            let wt = (table_w * 0.25).floor();
+            let wu = (table_w * 0.20).floor();
+            let wp = (table_w * 0.14).floor().clamp(104.0, 156.0);
+            let wurl = (table_w * 0.23).floor();
+            let wn = (table_w - wt - wu - wp - wurl).max(84.0);
+            (wt, wu, wp, wurl, wn)
+        } else {
+            let wt = (table_w * 0.30).floor();
+            let wu = (table_w * 0.24).floor();
+            let wp = (table_w * 0.18).floor().max(88.0);
+            let wurl = (table_w - wt - wu - wp).max(90.0);
+            (wt, wu, wp, wurl, 0.0)
+        };
+
+        // ---- Sticky Column Header Row -------------------------------------
+        let header_h = 32.0;
+        let (hdr_rect, _) = ui.allocate_exact_size(Vec2::new(table_w, header_h), Sense::hover());
+        ui.painter()
+            .rect_filled(hdr_rect, CornerRadius::ZERO, p.bg_elevated);
+
+        let fifth_col_label = if is_bin { "Expires" } else { "Notes" };
+        let cols: Vec<(SortColumn, &str, f32)> = if show_notes {
+            vec![
+                (SortColumn::Title, "Title", w_title),
+                (SortColumn::Username, "User Name", w_user),
+                (SortColumn::Password, "Password", w_pass),
+                (SortColumn::Url, "URL", w_url),
+                (SortColumn::Notes, fifth_col_label, w_notes),
+            ]
+        } else {
+            vec![
+                (SortColumn::Title, "Title", w_title),
+                (SortColumn::Username, "User Name", w_user),
+                (SortColumn::Password, "Password", w_pass),
+                (SortColumn::Url, "URL", w_url),
+            ]
+        };
+
+        let mut x = hdr_rect.left();
+        for (idx, (col_kind, col_label, col_w)) in cols.iter().enumerate() {
+            let cell_rect =
+                Rect::from_min_size(egui::pos2(x, hdr_rect.top()), Vec2::new(*col_w, header_h));
+            let resp = ui.interact(
+                cell_rect,
+                ui.id().with("tbl_col_hdr").with(idx),
+                Sense::click(),
+            );
+            if resp.hovered() {
+                ui.painter()
+                    .rect_filled(cell_rect, CornerRadius::ZERO, p.bg_hover);
+            }
+            if resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                acts.sort = Some(*col_kind);
+            }
+
+            let is_sorted = self.sort_col == *col_kind;
+            let text_col = if is_sorted {
+                p.text_primary
+            } else {
+                p.text_secondary
+            };
+            let label_txt = if is_sorted {
+                let arrow = if self.sort_asc { "↑" } else { "↓" };
+                format!("{col_label}  {arrow}")
+            } else {
+                (*col_label).to_owned()
+            };
+
+            ui.painter().text(
+                egui::pos2(cell_rect.left() + 12.0, cell_rect.center().y),
+                Align2::LEFT_CENTER,
+                label_txt,
+                FontId::new(12.0, semibold_family()),
+                text_col,
+            );
+
+            if idx + 1 < cols.len() {
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(cell_rect.right(), hdr_rect.top() + 6.0),
+                        egui::pos2(cell_rect.right(), hdr_rect.bottom() - 6.0),
+                    ],
+                    Stroke::new(1.0_f32, p.border_subtle),
+                );
+            }
+            x += *col_w;
+        }
+
+        ui.painter().line_segment(
+            [hdr_rect.left_bottom(), hdr_rect.right_bottom()],
+            Stroke::new(1.0_f32, p.border_subtle),
+        );
+
+        // ---- Scrollable Table Rows ----------------------------------------
+        let row_h = 38.0;
+        let scroll_to_selected = std::mem::take(&mut self.scroll_selected_into_view);
+
+        ScrollArea::vertical()
+            .id_salt("records_table_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+
+                for (row_idx, entry) in filtered.iter().enumerate() {
+                    let is_selected = self.selected_entry_id.as_deref() == Some(entry.id.as_str());
+                    let (row_rect, row_alloc_resp) =
+                        ui.allocate_exact_size(Vec2::new(table_w, row_h), Sense::hover());
+                    if is_selected && scroll_to_selected {
+                        row_alloc_resp.scroll_to_me(None);
+                    }
+                    let is_hovered = ui.rect_contains_pointer(row_rect);
+
+                    let row_bg = if is_selected {
+                        p.bg_selected
+                    } else if is_hovered {
+                        p.bg_hover
+                    } else if row_idx % 2 == 1 {
+                        p.bg_surface
+                    } else {
+                        p.bg_canvas
+                    };
+
+                    ui.painter()
+                        .rect_filled(row_rect, CornerRadius::ZERO, row_bg);
+                    if is_selected {
+                        ui.painter().rect_filled(
+                            Rect::from_min_size(row_rect.min, Vec2::new(3.0, row_h)),
+                            CornerRadius::ZERO,
+                            p.accent,
+                        );
+                        ui.painter().line_segment(
+                            [row_rect.left_top(), row_rect.right_top()],
+                            Stroke::new(1.0_f32, mul_alpha(p.accent, 0.35)),
+                        );
+                        ui.painter().line_segment(
+                            [row_rect.left_bottom(), row_rect.right_bottom()],
+                            Stroke::new(1.0_f32, mul_alpha(p.accent, 0.35)),
+                        );
+                    } else {
+                        ui.painter().line_segment(
+                            [row_rect.left_bottom(), row_rect.right_bottom()],
+                            Stroke::new(1.0_f32, mul_alpha(p.border_subtle, 0.5)),
+                        );
+                    }
+
+                    let mut cx = row_rect.left();
+
+                    // ---- Cell 1: Title ------------------------------------
+                    let title_rect = Rect::from_min_size(
+                        egui::pos2(cx, row_rect.top()),
+                        Vec2::new(w_title, row_h),
+                    );
+                    let title_resp = ui
+                        .interact(
+                            title_rect,
+                            ui.id().with("tbl_title").with(&entry.id),
+                            Sense::click(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(format!(
+                            "{} ({})\nDouble-click to view details",
+                            entry.title, entry.category
+                        ));
+                    if title_resp.double_clicked() {
+                        acts.view = Some(entry.id.clone());
+                    } else if title_resp.clicked() {
+                        acts.select = Some(entry.id.clone());
+                    }
+
+                    let av = Rect::from_center_size(
+                        egui::pos2(title_rect.left() + 22.0, title_rect.center().y),
+                        Vec2::splat(22.0),
+                    );
+                    paint_avatar(ui.painter(), av, &entry.title, &entry.url);
+
+                    let mut title_right = title_rect.right() - 8.0;
+                    if !is_bin {
+                        if self.health.is_weak(&entry.id) {
+                            let (fg, bg) = Tone::Danger.colors(p);
+                            let r = paint_pill_right(
+                                ui.painter(),
+                                egui::pos2(title_right, title_rect.center().y),
+                                "Weak",
+                                None,
+                                fg,
+                                bg,
+                            );
+                            title_right = r.left() - 5.0;
+                        } else if self.health.reuse_count(&entry.id) > 0 {
+                            let (fg, bg) = Tone::Warning.colors(p);
+                            let r = paint_pill_right(
+                                ui.painter(),
+                                egui::pos2(title_right, title_rect.center().y),
+                                "Reused",
+                                None,
+                                fg,
+                                bg,
+                            );
+                            title_right = r.left() - 5.0;
+                        }
+                    }
+                    if entry.favorite {
+                        let star_r = Rect::from_center_size(
+                            egui::pos2(title_right - 7.0, title_rect.center().y),
+                            Vec2::splat(13.0),
+                        );
+                        paint_icon(ui.painter(), star_r, Icon::StarFilled, p.star_gold);
+                        title_right = star_r.left() - 6.0;
+                    }
+
+                    let title_left = av.right() + 9.0;
+                    paint_text_truncated(
+                        ui.painter(),
+                        egui::pos2(title_left, title_rect.center().y),
+                        (title_right - title_left).max(20.0),
+                        &entry.title,
+                        FontId::new(
+                            13.0,
+                            if is_selected {
+                                semibold_family()
+                            } else {
+                                FontFamily::Proportional
+                            },
+                        ),
+                        p.text_primary,
+                    );
+                    draw_cell_divider(ui.painter(), title_rect, p);
+                    cx += w_title;
+
+                    // ---- Cell 2: User Name --------------------------------
+                    let user_rect = Rect::from_min_size(
+                        egui::pos2(cx, row_rect.top()),
+                        Vec2::new(w_user, row_h),
+                    );
+                    let user_copy_key = format!("tbl_user_{}", entry.id);
+                    let user_copied = self.is_recently_copied(&user_copy_key);
+                    let user_tip = if entry.username.is_empty() {
+                        "No username".to_owned()
+                    } else {
+                        format!("{}\nDouble-click to copy username", entry.username)
+                    };
+                    let user_resp = ui
+                        .interact(
+                            user_rect,
+                            ui.id().with("tbl_user").with(&entry.id),
+                            Sense::click(),
+                        )
+                        .on_hover_cursor(if entry.username.is_empty() {
+                            egui::CursorIcon::Default
+                        } else {
+                            egui::CursorIcon::PointingHand
+                        })
+                        .on_hover_text(user_tip);
+                    if user_resp.double_clicked() {
+                        acts.select = Some(entry.id.clone());
+                        if !entry.username.is_empty() {
+                            acts.copy =
+                                Some((entry.username.clone(), "Username", false, user_copy_key));
+                        }
+                    } else if user_resp.clicked() {
+                        acts.select = Some(entry.id.clone());
+                    }
+
+                    let (u_text, u_col) = if user_copied {
+                        ("Copied!", p.success)
+                    } else if entry.username.is_empty() {
+                        ("—", p.text_muted)
+                    } else {
+                        (entry.username.as_str(), p.text_primary)
+                    };
+                    paint_text_truncated(
+                        ui.painter(),
+                        egui::pos2(user_rect.left() + 12.0, user_rect.center().y),
+                        (user_rect.width() - 20.0).max(12.0),
+                        u_text,
+                        FontId::new(
+                            13.0,
+                            if user_copied {
+                                semibold_family()
+                            } else {
+                                FontFamily::Proportional
+                            },
+                        ),
+                        u_col,
+                    );
+                    draw_cell_divider(ui.painter(), user_rect, p);
+                    cx += w_user;
+
+                    // ---- Cell 3: Password ---------------------------------
+                    let pass_rect = Rect::from_min_size(
+                        egui::pos2(cx, row_rect.top()),
+                        Vec2::new(w_pass, row_h),
+                    );
+                    let pass_copy_key = format!("tbl_pass_{}", entry.id);
+                    let pass_copied = self.is_recently_copied(&pass_copy_key);
+                    let pass_resp = ui
+                        .interact(
+                            pass_rect,
+                            ui.id().with("tbl_pass").with(&entry.id),
+                            Sense::click(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Double-click to copy password");
+                    if pass_resp.double_clicked() {
+                        acts.select = Some(entry.id.clone());
+                        acts.copy = Some((entry.password.clone(), "Password", true, pass_copy_key));
+                    } else if pass_resp.clicked() {
+                        acts.select = Some(entry.id.clone());
+                    }
+
+                    let (p_text, p_font, p_col) = if pass_copied {
+                        ("Copied!", FontId::new(13.0, semibold_family()), p.success)
+                    } else {
+                        (
+                            "••••••••",
+                            FontId::new(13.5, FontFamily::Monospace),
+                            p.text_secondary,
+                        )
+                    };
+                    paint_text_truncated(
+                        ui.painter(),
+                        egui::pos2(pass_rect.left() + 12.0, pass_rect.center().y),
+                        (pass_rect.width() - 20.0).max(12.0),
+                        p_text,
+                        p_font,
+                        p_col,
+                    );
+                    draw_cell_divider(ui.painter(), pass_rect, p);
+                    cx += w_pass;
+
+                    // ---- Cell 4: URL --------------------------------------
+                    let url_rect = Rect::from_min_size(
+                        egui::pos2(cx, row_rect.top()),
+                        Vec2::new(w_url, row_h),
+                    );
+                    let has_url = !entry.url.trim().is_empty();
+                    let url_tip = if has_url {
+                        format!("{}\nDouble-click to open in {browser_short}", entry.url)
+                    } else {
+                        "No URL".to_owned()
+                    };
+                    let url_resp = ui
+                        .interact(
+                            url_rect,
+                            ui.id().with("tbl_url").with(&entry.id),
+                            Sense::click(),
+                        )
+                        .on_hover_cursor(if has_url {
+                            egui::CursorIcon::PointingHand
+                        } else {
+                            egui::CursorIcon::Default
+                        })
+                        .on_hover_text(url_tip);
+                    if url_resp.double_clicked() {
+                        acts.select = Some(entry.id.clone());
+                        if has_url {
+                            acts.open_url = Some(entry.url.clone());
+                        }
+                    } else if url_resp.clicked() {
+                        acts.select = Some(entry.id.clone());
+                    }
+
+                    let (url_txt, url_col) = if has_url {
+                        (entry.url.as_str(), p.accent_text)
+                    } else {
+                        ("—", p.text_muted)
+                    };
+                    paint_text_truncated(
+                        ui.painter(),
+                        egui::pos2(url_rect.left() + 12.0, url_rect.center().y),
+                        (url_rect.width() - 20.0).max(12.0),
+                        url_txt,
+                        FontId::new(13.0, FontFamily::Proportional),
+                        url_col,
+                    );
+                    if show_notes {
+                        draw_cell_divider(ui.painter(), url_rect, p);
+                    }
+                    cx += w_url;
+
+                    // ---- Cell 5: Notes / Expires --------------------------
+                    let notes_resp_opt = if show_notes {
+                        let notes_rect = Rect::from_min_size(
+                            egui::pos2(cx, row_rect.top()),
+                            Vec2::new(w_notes, row_h),
+                        );
+                        let (display_text, hover_tip, text_col) = if is_bin {
+                            let days = entry.days_until_purge(now_ts);
+                            let label = if days <= 1 {
+                                "Erased today".to_owned()
+                            } else {
+                                format!("{days} days left")
+                            };
+                            let tip = format!("{label}\nDouble-click to view or restore");
+                            let col = if days <= 3 { p.danger } else { p.warning };
+                            (label, tip, col)
+                        } else {
+                            let flat = entry.notes.replace(['\r', '\n'], " ");
+                            let tip = if flat.trim().is_empty() {
+                                "Double-click to view details".to_owned()
+                            } else {
+                                format!("{}\nDouble-click to view details", entry.notes)
+                            };
+                            (flat, tip, p.text_secondary)
+                        };
+
+                        let notes_resp = ui
+                            .interact(
+                                notes_rect,
+                                ui.id().with("tbl_notes").with(&entry.id),
+                                Sense::click(),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(hover_tip);
+                        if notes_resp.double_clicked() {
+                            acts.view = Some(entry.id.clone());
+                        } else if notes_resp.clicked() {
+                            acts.select = Some(entry.id.clone());
+                        }
+
+                        if !display_text.trim().is_empty() {
+                            paint_text_truncated(
+                                ui.painter(),
+                                egui::pos2(notes_rect.left() + 12.0, notes_rect.center().y),
+                                (notes_rect.width() - 20.0).max(12.0),
+                                &display_text,
+                                FontId::new(12.5, FontFamily::Proportional),
+                                text_col,
+                            );
+                        }
+                        Some(notes_resp)
+                    } else {
+                        None
+                    };
+
+                    // Right-click context menu on every cell
+                    let mut attach_menu = |resp: egui::Response| {
+                        resp.context_menu(|ui| {
+                            entry_context_menu(ui, p, entry, is_bin, &browser_short, acts);
+                        });
+                    };
+                    attach_menu(title_resp);
+                    attach_menu(user_resp);
+                    attach_menu(pass_resp);
+                    attach_menu(url_resp);
+                    if let Some(nr) = notes_resp_opt {
+                        attach_menu(nr);
+                    }
+                }
+            });
+    }
+
+    fn list_empty_state(&self, ui: &mut egui::Ui, p: &Palette, acts: &mut ListActions) {
+        let (icon, tone, title, sub, cta) = match &self.filter {
+            CategoryFilter::RecycleBin => (
+                Icon::Trash,
+                Tone::Neutral,
+                "Recycle Bin is empty",
+                "Deleted items stay here for 30 days so you can restore them.",
+                false,
+            ),
+            CategoryFilter::Weak => (
+                Icon::ShieldCheck,
+                Tone::Success,
+                "No weak passwords",
+                "Every saved password meets the strength threshold.",
+                false,
+            ),
+            CategoryFilter::Reused => (
+                Icon::ShieldCheck,
+                Tone::Success,
+                "No reused passwords",
+                "Each item uses a unique password. Nice work.",
+                false,
+            ),
+            CategoryFilter::Favorites => (
+                Icon::Star,
+                Tone::Warning,
+                "No favorites yet",
+                "Star an item to pin it here for quick access.",
+                false,
+            ),
+            _ => (
+                Icon::Key,
+                Tone::Accent,
+                "Nothing saved here yet",
+                "Add a login and MyPassKey will encrypt it on this device.",
+                true,
+            ),
+        };
+        ui.add_space((ui.available_height() * 0.22).max(28.0));
+        ui.vertical_centered(|ui| {
+            let (fg, bg) = tone.colors(p);
+            let (tile, _) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
+            paint_icon_tile(ui.painter(), tile, icon, fg, bg);
+            ui.add_space(14.0);
+            ui.label(
+                RichText::new(title)
+                    .font(FontId::new(15.5, semibold_family()))
+                    .color(p.text_primary),
+            );
+            ui.add_space(2.0);
+            ui.add(
+                egui::Label::new(RichText::new(sub).size(12.5).color(p.text_muted))
+                    .wrap()
+                    .halign(Align::Center),
+            );
+            if cta {
+                ui.add_space(16.0);
+                if Btn::primary("New item")
+                    .icon(Icon::Plus)
+                    .show(ui, p)
+                    .clicked()
+                {
+                    acts.new_entry = true;
+                }
+            }
+        });
+    }
+
+    fn apply_list_actions(&mut self, acts: ListActions) {
+        if acts.new_entry {
+            self.start_new_entry();
+        }
+        if let Some(browser) = acts.set_browser {
+            self.set_preferred_browser(browser);
+        }
+        if let Some(col) = acts.sort {
+            self.toggle_sort(col);
+        }
+        if let Some(id) = acts.select {
+            if self.selected_entry_id.as_deref() != Some(id.as_str()) {
+                self.selected_entry_id = Some(id);
+                self.reveal_preview_password = false;
+            }
+        }
+        if let Some((text, label, is_secret, key)) = acts.copy {
+            self.copy_to_clipboard(&text, label, is_secret, Some(key));
+        }
+        if let Some(url) = acts.open_url {
+            self.open_url(&url);
+        }
+        if let Some(id) = acts.view {
+            self.open_view_entry(id);
+        }
+        if let Some(entry) = acts.edit {
+            self.start_edit_entry(&entry);
+        }
+        if let Some(id) = acts.toggle_fav {
+            self.toggle_favorite(&id);
+        }
+        if let Some(id) = acts.trash {
+            self.request_trash_record(&id);
+        }
+        if let Some(id) = acts.restore {
+            self.restore_record(&id);
+        }
+        if let Some(id) = acts.delete_forever {
+            self.request_delete_record_forever(&id);
+        }
+        if acts.empty_bin {
+            let count = self.session.as_mut().map_or(0, |s| s.data.empty_trash());
+            self.confirm_empty_bin = false;
+            self.selected_entry_id = None;
+            if count > 0 && self.persist_session() {
+                self.show_toast(
+                    format!("Permanently erased {count} item(s)"),
+                    ToastKind::Info,
+                );
+            }
+        }
+    }
+
+    pub(super) fn toggle_favorite(&mut self, id: &str) {
+        if let Some(session) = &mut self.session {
+            if let Some(e) = session.data.entries.iter_mut().find(|e| e.id == id) {
+                e.favorite = !e.favorite;
+                e.touch();
+            }
+            self.persist_session();
+        }
+    }
+
+    pub(super) fn restore_record(&mut self, id: &str) {
+        let restored = self
+            .session
+            .as_mut()
+            .is_some_and(|s| s.data.restore_from_trash(id));
+        if restored {
+            if self.viewing_entry_id.as_deref() == Some(id) {
+                self.viewing_entry_id = None;
+            }
+            if self.selected_entry_id.as_deref() == Some(id) {
+                self.selected_entry_id = None;
+            }
+            if self.persist_session() {
+                self.show_toast("Item restored", ToastKind::Success);
+            }
+        }
+    }
+
+    pub(super) fn render_search_dropdown(&mut self, ctx: &egui::Context, p: &Palette) {
+        if !self.search_dropdown_open || self.search_query.trim().is_empty() {
+            return;
+        }
+        let Some(anchor_rect) = self.search_bar_rect else {
+            return;
+        };
+
+        let results = self.global_search_results();
+
+        if !results.is_empty() {
+            self.search_highlight_idx = self.search_highlight_idx.min(results.len() - 1);
+            let (down, up, enter) = ctx.input(|i| {
+                (
+                    i.key_pressed(Key::ArrowDown),
+                    i.key_pressed(Key::ArrowUp),
+                    i.key_pressed(Key::Enter),
+                )
+            });
+            if down {
+                self.search_highlight_idx = (self.search_highlight_idx + 1) % results.len();
+            } else if up {
+                self.search_highlight_idx = if self.search_highlight_idx == 0 {
+                    results.len() - 1
+                } else {
+                    self.search_highlight_idx - 1
+                };
+            } else if enter {
+                let picked_id = results[self.search_highlight_idx].id.clone();
+                self.reveal_entry_from_search(picked_id);
+                return;
+            }
+        }
+
+        let screen = ctx.screen_rect();
+        let drop_w = anchor_rect
+            .width()
+            .max(420.0)
+            .min((screen.width() - 24.0).max(260.0));
+        let drop_x = (anchor_rect.center().x - drop_w * 0.5).clamp(
+            screen.left() + 12.0,
+            (screen.right() - 12.0 - drop_w).max(12.0),
+        );
+        let drop_pos = egui::pos2(drop_x, anchor_rect.bottom() + 8.0);
+
+        let mut act_open_id: Option<String> = None;
+        let mut act_copy: Option<CopyAction> = None;
+        let mut act_open_url: Option<String> = None;
+
+        let area_resp = egui::Area::new(Id::new("global_search_dropdown"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(drop_pos)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(p.bg_surface)
+                    .stroke(Stroke::new(1.0_f32, p.border_strong))
+                    .corner_radius(CornerRadius::same(RADIUS_LG + 2))
+                    .shadow(p.float_shadow())
+                    .inner_margin(Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_width(drop_w - 16.0);
+
+                        ui.horizontal(|ui| {
+                            ui.add_space(8.0);
+                            let count_txt = match results.len() {
+                                0 => "No matches".to_owned(),
+                                1 => "1 match".to_owned(),
+                                n => format!("{n} matches"),
+                            };
+                            ui.label(
+                                RichText::new(count_txt.to_uppercase())
+                                    .font(FontId::new(10.5, semibold_family()))
+                                    .color(p.text_muted),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.add_space(6.0);
+                                for (k, d) in [("Esc", "close"), ("Enter", "open"), ("↑↓", "move")]
+                                {
+                                    ui.label(RichText::new(d).size(11.0).color(p.text_muted));
+                                    key_cap(ui, p, k);
+                                    ui.add_space(4.0);
+                                }
+                            });
+                        });
+                        ui.add_space(2.0);
+                        hline(ui, p.border_subtle);
+                        ui.add_space(4.0);
+
+                        if results.is_empty() {
+                            ui.add_space(22.0);
+                            ui.vertical_centered(|ui| {
+                                let (tile, _) =
+                                    ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                                paint_icon_tile(
+                                    ui.painter(),
+                                    tile,
+                                    Icon::Search,
+                                    p.text_muted,
+                                    p.bg_hover,
+                                );
+                                ui.add_space(8.0);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "No items match \"{}\"",
+                                        self.search_query.trim()
+                                    ))
+                                    .font(FontId::new(13.0, semibold_family()))
+                                    .color(p.text_secondary),
+                                );
+                                ui.label(
+                                    RichText::new(
+                                        "Search covers titles, usernames, websites, categories and notes.",
+                                    )
+                                    .size(11.5)
+                                    .color(p.text_muted),
+                                );
+                            });
+                            ui.add_space(22.0);
+                            return;
+                        }
+
+                        let list_max_h = (screen.bottom() - drop_pos.y - 80.0).clamp(160.0, 420.0);
+                        ScrollArea::vertical()
+                            .id_salt("search_dropdown_scroll")
+                            .max_height(list_max_h)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                let row_w = ui.available_width();
+
+                                for (idx, entry) in results.iter().enumerate() {
+                                    let (row_rect, row_resp) = ui.allocate_exact_size(
+                                        Vec2::new(row_w, 52.0),
+                                        Sense::click(),
+                                    );
+                                    if ui.rect_contains_pointer(row_rect) {
+                                        self.search_highlight_idx = idx;
+                                    }
+                                    let highlighted = idx == self.search_highlight_idx;
+                                    if highlighted {
+                                        ui.painter().rect_filled(
+                                            row_rect,
+                                            CornerRadius::same(RADIUS_MD),
+                                            p.bg_selected,
+                                        );
+                                    }
+
+                                    let av = Rect::from_center_size(
+                                        egui::pos2(row_rect.left() + 26.0, row_rect.center().y),
+                                        Vec2::splat(32.0),
+                                    );
+                                    paint_avatar(ui.painter(), av, &entry.title, &entry.url);
+
+                                    // Quick actions
+                                    let btn_area = Rect::from_min_max(
+                                        egui::pos2(row_rect.right() - 110.0, row_rect.top()),
+                                        egui::pos2(row_rect.right() - 6.0, row_rect.bottom()),
+                                    );
+                                    let mut child = ui.new_child(
+                                        egui::UiBuilder::new()
+                                            .max_rect(btn_area)
+                                            .layout(Layout::right_to_left(Align::Center)),
+                                    );
+                                    child.spacing_mut().item_spacing.x = 2.0;
+                                    if !entry.url.is_empty()
+                                        && icon_button(
+                                            &mut child,
+                                            Icon::External,
+                                            "Open website",
+                                            30.0,
+                                            p.text_secondary,
+                                            p.bg_hover,
+                                        )
+                                        .clicked()
+                                    {
+                                        act_open_url = Some(entry.url.clone());
+                                    }
+                                    let pw_key = format!("srch_p_{}", entry.id);
+                                    let (ic, tint) = if self.is_recently_copied(&pw_key) {
+                                        (Icon::Check, p.success)
+                                    } else {
+                                        (Icon::Key, p.text_secondary)
+                                    };
+                                    if icon_button(&mut child, ic, "Copy password", 30.0, tint, p.bg_hover)
+                                        .clicked()
+                                    {
+                                        act_copy = Some((
+                                            entry.password.clone(),
+                                            "Password",
+                                            true,
+                                            pw_key,
+                                        ));
+                                    }
+                                    if !entry.username.is_empty() {
+                                        let u_key = format!("srch_u_{}", entry.id);
+                                        let (ic, tint) = if self.is_recently_copied(&u_key) {
+                                            (Icon::Check, p.success)
+                                        } else {
+                                            (Icon::User, p.text_secondary)
+                                        };
+                                        if icon_button(&mut child, ic, "Copy username", 30.0, tint, p.bg_hover)
+                                            .clicked()
+                                        {
+                                            act_copy = Some((
+                                                entry.username.clone(),
+                                                "Username",
+                                                false,
+                                                u_key,
+                                            ));
+                                        }
+                                    }
+                                    let actions_left = child.min_rect().left();
+
+                                    let text_left = av.right() + 12.0;
+                                    // Category pill to the right of the title block.
+                                    let pill = paint_pill_right(
+                                        ui.painter(),
+                                        egui::pos2(actions_left - 8.0, row_rect.center().y),
+                                        &entry.category,
+                                        None,
+                                        p.text_muted,
+                                        p.bg_hover,
+                                    );
+                                    let text_w = (pill.left() - 10.0 - text_left).max(40.0);
+                                    paint_text_truncated(
+                                        ui.painter(),
+                                        egui::pos2(text_left, row_rect.center().y - 8.0),
+                                        text_w,
+                                        &entry.title,
+                                        FontId::new(13.5, semibold_family()),
+                                        p.text_primary,
+                                    );
+                                    let sub = match (entry.username.is_empty(), domain_of(&entry.url)) {
+                                        (false, Some(d)) => format!("{}  ·  {d}", entry.username),
+                                        (false, None) => entry.username.clone(),
+                                        (true, Some(d)) => d,
+                                        (true, None) => {
+                                            entry.notes.replace(['\r', '\n'], " ")
+                                        }
+                                    };
+                                    paint_text_truncated(
+                                        ui.painter(),
+                                        egui::pos2(text_left, row_rect.center().y + 10.0),
+                                        text_w,
+                                        &sub,
+                                        FontId::new(11.5, FontFamily::Proportional),
+                                        p.text_muted,
+                                    );
+
+                                    if row_resp
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
+                                        act_open_id = Some(entry.id.clone());
+                                    }
+                                }
+                            });
+                    });
+            });
+
+        let clicked_outside = ctx.input(|i| {
+            if i.pointer.any_pressed() {
+                if let Some(pos) = i.pointer.interact_pos() {
+                    return !anchor_rect.contains(pos) && !area_resp.response.rect.contains(pos);
+                }
+            }
+            false
+        });
+        if clicked_outside {
+            self.search_dropdown_open = false;
+        }
+
+        if let Some((text, label, is_secret, key)) = act_copy {
+            self.copy_to_clipboard(&text, label, is_secret, Some(key));
+        } else if let Some(url) = act_open_url {
+            self.open_url(&url);
+        } else if let Some(id) = act_open_id {
+            self.reveal_entry_from_search(id);
+        }
+    }
+}
+
+fn draw_cell_divider(painter: &egui::Painter, rect: Rect, p: &Palette) {
+    painter.line_segment(
+        [
+            egui::pos2(rect.right(), rect.top()),
+            egui::pos2(rect.right(), rect.bottom()),
+        ],
+        Stroke::new(1.0_f32, mul_alpha(p.border_subtle, 0.5)),
+    );
+}
+
+fn key_cap(ui: &mut egui::Ui, p: &Palette, key: &str) {
+    Frame::new()
+        .fill(p.bg_elevated)
+        .stroke(Stroke::new(1.0_f32, p.border_strong))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::symmetric(5, 0))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(key)
+                    .font(FontId::new(10.5, semibold_family()))
+                    .color(p.text_secondary),
+            );
+        });
+}
+
+fn entry_context_menu(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    entry: &PasswordEntry,
+    is_bin: bool,
+    browser_short: &str,
+    acts: &mut ListActions,
+) {
+    ui.set_min_width(190.0);
+    if !entry.username.is_empty() && ui.button("Copy username").clicked() {
+        acts.copy = Some((
+            entry.username.clone(),
+            "Username",
+            false,
+            format!("ctx_u_{}", entry.id),
+        ));
+        ui.close_menu();
+    }
+    if ui.button("Copy password").clicked() {
+        acts.copy = Some((
+            entry.password.clone(),
+            "Password",
+            true,
+            format!("ctx_p_{}", entry.id),
+        ));
+        ui.close_menu();
+    }
+    if !entry.url.is_empty() && ui.button(format!("Open in {browser_short}")).clicked() {
+        acts.open_url = Some(entry.url.clone());
+        ui.close_menu();
+    }
+    ui.separator();
+    if is_bin {
+        if ui
+            .button(RichText::new("Restore").color(p.accent_text))
+            .clicked()
+        {
+            acts.restore = Some(entry.id.clone());
+            ui.close_menu();
+        }
+        if ui.button("View details").clicked() {
+            acts.view = Some(entry.id.clone());
+            ui.close_menu();
+        }
+        ui.separator();
+        if ui
+            .button(RichText::new("Delete permanently").color(p.danger))
+            .clicked()
+        {
+            acts.delete_forever = Some(entry.id.clone());
+            ui.close_menu();
+        }
+    } else {
+        if ui.button("View details").clicked() {
+            acts.view = Some(entry.id.clone());
+            ui.close_menu();
+        }
+        if ui.button("Edit").clicked() {
+            acts.edit = Some(entry.clone());
+            ui.close_menu();
+        }
+        let fav_lbl = if entry.favorite {
+            "Remove from favorites"
+        } else {
+            "Add to favorites"
+        };
+        if ui.button(fav_lbl).clicked() {
+            acts.toggle_fav = Some(entry.id.clone());
+            ui.close_menu();
+        }
+        ui.separator();
+        if ui
+            .button(RichText::new("Move to Recycle Bin").color(p.danger))
+            .clicked()
+        {
+            acts.trash = Some(entry.id.clone());
+            ui.close_menu();
+        }
+    }
+}

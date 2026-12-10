@@ -1,4 +1,4 @@
-//! Core library for **RustVault**, an app-bound encrypted desktop password manager.
+//! Core library for **MyPassKey**, an app-bound encrypted desktop password manager.
 //!
 //! Exposes the cryptographic engine, vault data models, portable/custom storage layer,
 //! browser launcher, and password generator as a clean, testable library crate.

@@ -1,18 +1,18 @@
 [package]
-name = "rust-vault"
-version = "0.1.0"
+name = "mypasskey"
+version = "1.0.0"
 edition = "2021"
 rust-version = "1.78"
 authors = ["Udavin Wijesundara <https://udavinwijesundara.com>"]
 homepage = "https://udavinwijesundara.com"
-description = "A production-grade, secure desktop password manager in pure Rust"
+description = "MyPassKey — A production-grade, secure desktop password manager in pure Rust"
 
 [lib]
-name = "rust_vault"
+name = "mypasskey"
 path = "src/lib.rs"
 
 [[bin]]
-name = "rust-vault"
+name = "mypasskey"
 path = "src/main.rs"
 
 [dependencies]

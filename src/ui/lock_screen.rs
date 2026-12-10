@@ -1,380 +1,524 @@
-//! Lock / first-time vault creation screen and animated startup splash overlay.
+//! Lock / first-run vault creation screen (split brand + form layout) and the
+//! animated startup splash overlay.
 
 use std::time::{Duration, Instant};
 
 use egui::{
-    Align, Align2, Button, CornerRadius, FontFamily, FontId, Frame, Id, Key, Layout, Margin,
-    RichText, ScrollArea, Sense, Stroke, TextEdit, Vec2,
+    Align, Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Id, Key, Layout, Margin, Rect,
+    RichText, ScrollArea, Sense, Stroke, Ui, Vec2,
 };
-use rust_vault::model::ThemeMode;
-use rust_vault::{APP_COPYRIGHT_NOTICE, APP_WEBSITE_DISPLAY, APP_WEBSITE_URL};
+use mypasskey::model::ThemeMode;
+use mypasskey::{APP_COPYRIGHT_NOTICE, APP_WEBSITE_DISPLAY, APP_WEBSITE_URL};
 
 use crate::icons::{draw_app_logo, icon_button, paint_app_logo, paint_icon, Icon};
-use crate::theme::{semibold_family, Palette};
+use crate::theme::{bold_family, semibold_family, Palette, RADIUS_LG, RADIUS_MD};
 
-use super::widgets::{form_label, mul_alpha, render_segmented_strength, subtle_divider};
+use super::widgets::{
+    alert, eyebrow, form_label, mul_alpha, paint_glow, paint_icon_tile, paint_vertical_gradient,
+    password_input, pill, render_segmented_strength, Btn, PasswordInput, Tone,
+};
 use super::PasswordManagerApp;
+
+const BRAND_TOP: Color32 = Color32::from_rgb(33, 30, 84);
+const BRAND_BOTTOM: Color32 = Color32::from_rgb(10, 12, 24);
+const BRAND_ACCENT: Color32 = Color32::from_rgb(165, 170, 255);
+const BRAND_GLOW: Color32 = Color32::from_rgb(99, 102, 241);
+
+const GUARANTEES: [(Icon, &str, &str); 1] = [(
+    Icon::Device,
+    "Local-first & offline",
+    "No cloud, no account, no telemetry. Your vault never leaves this device.",
+)];
 
 impl PasswordManagerApp {
     pub(super) fn render_lock_screen(&mut self, ctx: &egui::Context, p: &Palette) {
-        let busy = self.pending_auth.is_some();
-        let interactive = self.splash.is_none() && !busy;
+        let split = ctx.screen_rect().width() >= 900.0;
 
-        egui::TopBottomPanel::top("lock_header")
-            .show_separator_line(false)
-            .frame(
-                Frame::new()
-                    .fill(p.bg_canvas)
-                    .inner_margin(Margin::symmetric(20, 14)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let (icon, tip) = match self.theme_mode {
-                            ThemeMode::Dark => (Icon::Sun, "Switch to Light theme"),
-                            ThemeMode::Light => (Icon::Moon, "Switch to Dark theme"),
-                        };
-                        if icon_button(ui, icon, tip, 32.0, p.text_secondary, p.bg_hover).clicked()
-                        {
-                            self.toggle_theme();
-                        }
-                    });
+        if !split {
+            egui::TopBottomPanel::bottom("lock_footer")
+                .show_separator_line(false)
+                .frame(
+                    Frame::new()
+                        .fill(p.bg_canvas)
+                        .inner_margin(Margin::symmetric(16, 12)),
+                )
+                .show(ctx, |ui| {
+                    footer_credit(ui, p.text_muted, p.accent_text, true);
                 });
-            });
-
-        egui::TopBottomPanel::bottom("lock_footer")
-            .show_separator_line(false)
-            .frame(
-                Frame::new()
-                    .fill(p.bg_canvas)
-                    .inner_margin(Margin::symmetric(16, 12)),
-            )
-            .show(ctx, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.horizontal(|ui| {
-                        let notice_text = format!("{APP_COPYRIGHT_NOTICE}  ·  ");
-                        let text_w = ui.fonts(|f| {
-                            f.layout_no_wrap(
-                                format!("{notice_text}{APP_WEBSITE_DISPLAY}"),
-                                FontId::new(11.5, FontFamily::Proportional),
-                                p.text_muted,
-                            )
-                            .size()
-                            .x
-                        });
-                        let pad = ((ui.available_width() - text_w) * 0.5).max(0.0);
-                        ui.add_space(pad);
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.label(RichText::new(notice_text).size(11.5).color(p.text_muted));
-                        let link = ui
-                            .add(
-                                egui::Label::new(
-                                    RichText::new(APP_WEBSITE_DISPLAY)
-                                        .size(11.5)
-                                        .color(p.accent),
-                                )
-                                .sense(Sense::click()),
-                            )
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text(APP_WEBSITE_URL);
-                        if link.clicked() {
-                            let _ = open::that(APP_WEBSITE_URL);
-                        }
-                    });
-                });
-            });
+        }
 
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(p.bg_canvas))
+            .frame(Frame::new().fill(p.bg_canvas).inner_margin(Margin::ZERO))
             .show(ctx, |ui| {
-                let avail_w = ui.available_width();
-                let avail_h = ui.available_height();
-                let card_w = (avail_w - 36.0).clamp(300.0, 388.0);
-                let est_card_h = if self.vault_exists { 340.0 } else { 440.0 };
-                let top_pad = ((avail_h - est_card_h) * 0.42).max(16.0);
+                let full = ui.max_rect();
+                let form_rect = if split {
+                    let brand_w = (full.width() * 0.46).clamp(400.0, 580.0);
+                    let brand_rect =
+                        Rect::from_min_size(full.min, Vec2::new(brand_w, full.height()));
+                    self.paint_brand_panel(ui, brand_rect);
+                    Rect::from_min_max(egui::pos2(brand_rect.right(), full.top()), full.max)
+                } else {
+                    full
+                };
 
-                ScrollArea::vertical().show(ui, |ui| {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(top_pad);
+                // Theme toggle, top-right of the form area.
+                let toggle_rect = Rect::from_min_size(
+                    egui::pos2(form_rect.right() - 52.0, form_rect.top() + 16.0),
+                    Vec2::splat(36.0),
+                );
+                let mut toggle_ui = ui.new_child(egui::UiBuilder::new().max_rect(toggle_rect));
+                let (icon, tip) = match self.theme_mode {
+                    ThemeMode::Dark => (Icon::Sun, "Switch to light theme"),
+                    ThemeMode::Light => (Icon::Moon, "Switch to dark theme"),
+                };
+                if icon_button(
+                    &mut toggle_ui,
+                    icon,
+                    tip,
+                    36.0,
+                    p.text_secondary,
+                    p.bg_hover,
+                )
+                .clicked()
+                {
+                    self.toggle_theme();
+                }
 
-                        let card_border = if self.theme_mode == ThemeMode::Light {
-                            p.border_strong
-                        } else {
-                            p.border_subtle
-                        };
-                        let card_shadow = egui::Shadow {
-                            offset: [0, 8],
-                            blur: 24,
-                            spread: 0,
-                            color: egui::Color32::from_black_alpha(
-                                if self.theme_mode == ThemeMode::Light {
-                                    28
-                                } else {
-                                    90
+                let mut form_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(form_rect.shrink2(Vec2::new(24.0, 0.0)))
+                        .layout(Layout::top_down(Align::Center)),
+                );
+                ScrollArea::vertical()
+                    .id_salt("lock_form_scroll")
+                    .auto_shrink([false, false])
+                    .show(&mut form_ui, |ui| {
+                        let est_h = if self.vault_exists { 470.0 } else { 640.0 };
+                        let top_pad = ((ui.available_height() - est_h) * 0.45).max(56.0);
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(top_pad);
+                            let form_w = ui.available_width().min(392.0);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(form_w, 0.0),
+                                Layout::top_down(Align::LEFT),
+                                |ui| {
+                                    ui.set_width(form_w);
+                                    self.render_lock_form(ctx, ui, p, split);
                                 },
-                            ),
-                        };
-                        Frame::new()
-                            .fill(p.bg_surface)
-                            .stroke(Stroke::new(1.0_f32, card_border))
-                            .shadow(card_shadow)
-                            .corner_radius(CornerRadius::same(14))
-                            .inner_margin(Margin::same(28))
-                            .show(ui, |ui| {
-                                ui.set_width(card_w - 56.0);
-                                let inner_w = ui.available_width();
+                            );
+                            ui.add_space(32.0);
+                        });
+                    });
+            });
+    }
 
-                                ui.vertical_centered(|ui| {
-                                    draw_app_logo(ui, self.logo_tex.as_ref(), 68.0, p);
-                                    ui.add_space(10.0);
-                                    ui.label(
-                                        RichText::new(if self.vault_exists {
-                                            "Unlock RustVault"
-                                        } else {
-                                            "Set Up RustVault"
-                                        })
-                                        .font(FontId::new(20.0, semibold_family()))
+    fn paint_brand_panel(&self, ui: &mut Ui, rect: Rect) {
+        let painter = ui.painter_at(rect);
+        paint_vertical_gradient(&painter, rect, BRAND_TOP, BRAND_BOTTOM);
+        paint_glow(
+            &painter,
+            egui::pos2(rect.left() + rect.width() * 0.2, rect.top() + 60.0),
+            rect.width() * 0.85,
+            mul_alpha(BRAND_GLOW, 0.42),
+        );
+        paint_glow(
+            &painter,
+            egui::pos2(rect.right() - 10.0, rect.bottom() - 40.0),
+            rect.width() * 0.6,
+            Color32::from_rgba_unmultiplied(139, 92, 246, 80),
+        );
+        // Faint dot grid for texture.
+        let step = 26.0;
+        let mut y = rect.top() + step * 0.5;
+        while y < rect.bottom() {
+            let mut x = rect.left() + step * 0.5;
+            while x < rect.right() {
+                painter.circle_filled(egui::pos2(x, y), 0.9, Color32::from_white_alpha(9));
+                x += step;
+            }
+            y += step;
+        }
+        painter.line_segment(
+            [rect.right_top(), rect.right_bottom()],
+            Stroke::new(1.0_f32, Color32::from_white_alpha(18)),
+        );
+
+        let content = rect.shrink2(Vec2::new(48.0, 40.0));
+        let mut cui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(content)
+                .layout(Layout::top_down(Align::LEFT)),
+        );
+        cui.horizontal(|ui| {
+            draw_app_logo(
+                ui,
+                self.logo_tex.as_ref(),
+                34.0,
+                &Palette::for_mode(ThemeMode::Dark),
+            );
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new("MyPassKey")
+                    .font(FontId::new(18.0, bold_family()))
+                    .color(Color32::WHITE),
+            );
+        });
+
+        let block_h = 280.0;
+        let pad = ((content.height() - block_h) * 0.42).max(28.0);
+        cui.add_space(pad);
+        cui.label(
+            RichText::new("PRIVATE  ·  OFFLINE  ·  ENCRYPTED")
+                .font(FontId::new(11.0, semibold_family()))
+                .extra_letter_spacing(1.2)
+                .color(BRAND_ACCENT),
+        );
+        cui.add_space(10.0);
+        cui.label(
+            RichText::new("Your passwords,\nsealed on this device.")
+                .font(FontId::new(31.0, bold_family()))
+                .line_height(Some(38.0))
+                .color(Color32::WHITE),
+        );
+        cui.add_space(12.0);
+        cui.add(
+            egui::Label::new(
+                RichText::new(
+                    "MyPassKey encrypts every record before it touches the disk. \
+                     Only you hold the key.",
+                )
+                .size(14.0)
+                .line_height(Some(21.0))
+                .color(Color32::from_white_alpha(175)),
+            )
+            .wrap(),
+        );
+        cui.add_space(30.0);
+
+        for (icon, title, desc) in GUARANTEES {
+            cui.horizontal_top(|ui| {
+                let (tile, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
+                ui.painter().rect(
+                    tile,
+                    CornerRadius::same(RADIUS_MD + 1),
+                    Color32::from_white_alpha(12),
+                    Stroke::new(1.0_f32, Color32::from_white_alpha(22)),
+                    egui::StrokeKind::Inside,
+                );
+                paint_icon(
+                    ui.painter(),
+                    Rect::from_center_size(tile.center(), Vec2::splat(18.0)),
+                    icon,
+                    BRAND_ACCENT,
+                );
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(
+                        RichText::new(title)
+                            .font(FontId::new(14.0, semibold_family()))
+                            .color(Color32::WHITE),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(desc)
+                                .size(12.5)
+                                .line_height(Some(18.0))
+                                .color(Color32::from_white_alpha(150)),
+                        )
+                        .wrap(),
+                    );
+                });
+            });
+            cui.add_space(16.0);
+        }
+
+        let footer_rect = Rect::from_min_max(
+            egui::pos2(content.left(), content.bottom() - 18.0),
+            content.max,
+        );
+        let mut fui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(footer_rect)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        footer_credit(
+            &mut fui,
+            Color32::from_white_alpha(120),
+            BRAND_ACCENT,
+            false,
+        );
+    }
+
+    fn render_lock_form(&mut self, ctx: &egui::Context, ui: &mut Ui, p: &Palette, split: bool) {
+        let busy = self.pending_auth.is_some();
+        let interactive = self.splash.is_none() && !busy;
+        let width = ui.available_width();
+        let mut submit = false;
+
+        if !split {
+            ui.vertical_centered(|ui| {
+                draw_app_logo(ui, self.logo_tex.as_ref(), 60.0, p);
+            });
+            ui.add_space(18.0);
+        }
+
+        ui.label(
+            RichText::new(if self.vault_exists {
+                "Welcome back"
+            } else {
+                "Create your vault"
+            })
+            .font(FontId::new(26.0, bold_family()))
+            .color(p.text_primary),
+        );
+        ui.add_space(2.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new(if self.vault_exists {
+                    "Enter your master password to unlock MyPassKey."
+                } else {
+                    "Choose a master password. It is the only key to your encrypted data."
+                })
+                .size(13.5)
+                .color(p.text_muted),
+            )
+            .wrap(),
+        );
+        ui.add_space(22.0);
+
+        // ---- Vault file chip ------------------------------------------------
+        let vault_name = self
+            .vault_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("vault.mpk")
+            .to_owned();
+        let full_path_str = self.vault_path.display().to_string();
+        let mut pick_open = false;
+        let mut pick_new = false;
+        Frame::new()
+            .fill(p.bg_surface)
+            .stroke(Stroke::new(1.0_f32, p.border_subtle))
+            .corner_radius(CornerRadius::same(RADIUS_LG))
+            .inner_margin(Margin::symmetric(10, 9))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (tile, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
+                    paint_icon_tile(
+                        ui.painter(),
+                        tile,
+                        Icon::Folder,
+                        p.accent_text,
+                        p.accent_soft,
+                    );
+                    ui.add_space(4.0);
+                    let text_w = (ui.available_width() - 118.0).max(80.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(text_w, 34.0),
+                        Layout::top_down(Align::LEFT),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            eyebrow(
+                                ui,
+                                if self.vault_exists {
+                                    "Vault file"
+                                } else {
+                                    "New vault location"
+                                },
+                                p,
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&vault_name)
+                                        .font(FontId::new(13.0, semibold_family()))
                                         .color(p.text_primary),
-                                    );
-                                    ui.add_space(4.0);
-                                    let subtitle = if self.vault_exists {
-                                        "Enter your master password to open your vault."
-                                    } else {
-                                        "Choose a master password to protect your vault."
-                                    };
-                                    ui.label(
-                                        RichText::new(subtitle).size(13.0).color(p.text_muted),
-                                    );
-                                });
-
-                                ui.add_space(24.0);
-
-                                let mut submit = false;
-
-                                ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
-                                    form_label(ui, "Master password", p);
-                                    let input_w = (inner_w - 42.0).max(160.0);
-                                    ui.horizontal(|ui| {
-                                        let resp = ui.add_enabled(
-                                            interactive,
-                                            TextEdit::singleline(&mut self.master_input)
-                                                .id(Id::new("master_pw_input"))
-                                                .password(!self.show_master_input)
-                                                .hint_text("Master password")
-                                                .desired_width(input_w)
-                                                .margin(Margin::symmetric(11, 9)),
-                                        );
-                                        if self.needs_master_focus && interactive {
-                                            resp.request_focus();
-                                            self.needs_master_focus = false;
-                                        }
-                                        if resp.lost_focus()
-                                            && ui.input(|i| i.key_pressed(Key::Enter))
-                                            && self.vault_exists
-                                        {
-                                            submit = true;
-                                        }
-
-                                        let eye_icon = if self.show_master_input {
-                                            Icon::EyeOff
-                                        } else {
-                                            Icon::Eye
-                                        };
-                                        let eye_tip = if self.show_master_input {
-                                            "Hide password"
-                                        } else {
-                                            "Show password"
-                                        };
-                                        if icon_button(
-                                            ui,
-                                            eye_icon,
-                                            eye_tip,
-                                            34.0,
-                                            p.text_muted,
-                                            p.bg_hover,
-                                        )
-                                        .clicked()
-                                        {
-                                            self.show_master_input = !self.show_master_input;
-                                        }
-                                    });
-
-                                    if !self.vault_exists {
-                                        ui.add_space(8.0);
-                                        render_segmented_strength(ui, &self.master_input, p);
-                                        ui.add_space(12.0);
-
-                                        form_label(ui, "Confirm password", p);
-                                        let resp = ui.add_enabled(
-                                            interactive,
-                                            TextEdit::singleline(&mut self.confirm_input)
-                                                .password(!self.show_master_input)
-                                                .hint_text("Re-enter master password")
-                                                .desired_width(inner_w)
-                                                .margin(Margin::symmetric(11, 9)),
-                                        );
-                                        if resp.lost_focus()
-                                            && ui.input(|i| i.key_pressed(Key::Enter))
-                                        {
-                                            submit = true;
-                                        }
-                                    }
-
-                                    if let Some(err) = &self.auth_error {
-                                        ui.add_space(12.0);
-                                        Frame::new()
-                                            .fill(p.danger_soft)
-                                            .corner_radius(CornerRadius::same(8))
-                                            .inner_margin(Margin::symmetric(11, 8))
-                                            .show(ui, |ui| {
-                                                ui.set_width(ui.available_width());
-                                                ui.label(
-                                                    RichText::new(err).size(12.5).color(p.danger),
-                                                );
-                                            });
-                                    }
-
-                                    ui.add_space(18.0);
-
-                                    if busy {
-                                        Frame::new()
-                                            .fill(p.accent_soft)
-                                            .corner_radius(CornerRadius::same(8))
-                                            .inner_margin(Margin::symmetric(12, 10))
-                                            .show(ui, |ui| {
-                                                ui.set_width(ui.available_width());
-                                                ui.horizontal(|ui| {
-                                                    ui.spinner();
-                                                    let label = if self.vault_exists {
-                                                        "Unlocking vault..."
-                                                    } else {
-                                                        "Creating encrypted vault..."
-                                                    };
-                                                    ui.label(
-                                                        RichText::new(label)
-                                                            .font(FontId::new(
-                                                                13.5,
-                                                                semibold_family(),
-                                                            ))
-                                                            .color(p.accent),
-                                                    );
-                                                });
-                                            });
-                                    } else {
-                                        let cooldown_remaining =
-                                            self.unlock_cooldown_until.and_then(|until| {
-                                                let now = Instant::now();
-                                                if now < until {
-                                                    Some(until.duration_since(now).as_secs() + 1)
-                                                } else {
-                                                    None
-                                                }
-                                            });
-                                        if cooldown_remaining.is_some() {
-                                            ctx.request_repaint_after(Duration::from_millis(250));
-                                        }
-
-                                        let btn_text = if let Some(secs) = cooldown_remaining {
-                                            format!("Retry in {secs}s")
-                                        } else if self.vault_exists {
-                                            "Unlock".to_owned()
-                                        } else {
-                                            "Create Vault".to_owned()
-                                        };
-                                        let primary_btn = Button::new(
-                                            RichText::new(btn_text)
-                                                .font(FontId::new(14.0, semibold_family()))
-                                                .color(p.on_accent),
-                                        )
-                                        .fill(p.accent)
-                                        .stroke(Stroke::NONE)
-                                        .corner_radius(CornerRadius::same(8));
-
-                                        if ui
-                                            .add_enabled(
-                                                interactive && cooldown_remaining.is_none(),
-                                                primary_btn.min_size(Vec2::new(inner_w, 38.0)),
-                                            )
-                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                            .clicked()
-                                        {
-                                            submit = true;
-                                        }
-                                    }
-
-                                    // Compact Vault File selector strip
-                                    subtle_divider(ui, p);
-                                    let vault_name = self
-                                        .vault_path
-                                        .file_name()
-                                        .and_then(|s| s.to_str())
-                                        .unwrap_or("vault.rvault")
-                                        .to_owned();
-                                    let full_path_str = self.vault_path.display().to_string();
-                                    ui.horizontal(|ui| {
-                                        let (fr, _) = ui.allocate_exact_size(
-                                            Vec2::splat(13.0),
-                                            Sense::hover(),
-                                        );
-                                        paint_icon(ui.painter(), fr, Icon::Folder, p.text_muted);
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(&vault_name)
-                                                    .size(12.0)
-                                                    .color(p.text_secondary),
-                                            )
-                                            .truncate(),
-                                        )
-                                        .on_hover_text(&full_path_str);
-
-                                        ui.with_layout(
-                                            Layout::right_to_left(Align::Center),
-                                            |ui| {
-                                                if ui
-                                                    .add_enabled(
-                                                        interactive,
-                                                        Button::new(
-                                                            RichText::new("Save Path...")
-                                                                .size(11.5),
-                                                        ),
-                                                    )
-                                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                                    .on_hover_text(
-                                                        "Choose where to create a new encrypted vault",
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    self.pick_new_vault_location();
-                                                }
-                                                if ui
-                                                    .add_enabled(
-                                                        interactive,
-                                                        Button::new(
-                                                            RichText::new("Open...").size(11.5),
-                                                        ),
-                                                    )
-                                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                                    .on_hover_text("Open an existing vault file")
-                                                    .clicked()
-                                                {
-                                                    self.pick_open_existing_vault();
-                                                }
-                                            },
-                                        );
-                                    });
-                                });
-
-                                if submit && interactive {
-                                    if self.vault_exists {
-                                        self.attempt_unlock_vault();
-                                    } else {
-                                        self.attempt_create_vault();
-                                    }
-                                }
-                            });
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(&full_path_str);
+                        },
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        if Btn::ghost("New")
+                            .small()
+                            .enabled(interactive)
+                            .tooltip("Choose where to create a new encrypted vault")
+                            .show(ui, p)
+                            .clicked()
+                        {
+                            pick_new = true;
+                        }
+                        if Btn::ghost("Open")
+                            .small()
+                            .enabled(interactive)
+                            .tooltip("Open an existing vault file")
+                            .show(ui, p)
+                            .clicked()
+                        {
+                            pick_open = true;
+                        }
                     });
                 });
             });
+        ui.add_space(18.0);
+
+        // ---- Password fields ------------------------------------------------
+        form_label(ui, "Master password", p);
+        let resp = password_input(
+            ui,
+            p,
+            PasswordInput {
+                text: &mut self.master_input,
+                reveal: &mut self.show_master_input,
+                hint: "Enter master password",
+                id: Id::new("master_pw_input"),
+                width,
+                enabled: interactive,
+                leading_icon: Some(Icon::Lock),
+            },
+        );
+        if self.needs_master_focus && interactive {
+            resp.request_focus();
+            self.needs_master_focus = false;
+        }
+        if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && self.vault_exists {
+            submit = true;
+        }
+
+        if !self.vault_exists {
+            ui.add_space(8.0);
+            render_segmented_strength(ui, &self.master_input, p);
+            ui.add_space(12.0);
+            form_label(ui, "Confirm master password", p);
+            let resp = password_input(
+                ui,
+                p,
+                PasswordInput {
+                    text: &mut self.confirm_input,
+                    reveal: &mut self.show_master_input,
+                    hint: "Re-enter master password",
+                    id: Id::new("confirm_pw_input"),
+                    width,
+                    enabled: interactive,
+                    leading_icon: Some(Icon::Lock),
+                },
+            );
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                submit = true;
+            }
+            ui.add_space(12.0);
+            alert(
+                ui,
+                p,
+                Tone::Warning,
+                "There is no password reset. If you forget your master password, \
+                 the vault cannot be decrypted — by anyone.",
+            );
+        }
+
+        if let Some(err) = &self.auth_error {
+            ui.add_space(12.0);
+            alert(ui, p, Tone::Danger, err);
+        }
+
+        ui.add_space(20.0);
+
+        if busy {
+            Frame::new()
+                .fill(p.accent_soft)
+                .stroke(Stroke::new(1.0_f32, mul_alpha(p.accent, 0.4)))
+                .corner_radius(CornerRadius::same(RADIUS_MD))
+                .inner_margin(Margin::symmetric(14, 11))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(
+                            RichText::new(if self.vault_exists {
+                                "Deriving key with Argon2id…"
+                            } else {
+                                "Creating encrypted vault…"
+                            })
+                            .font(FontId::new(13.5, semibold_family()))
+                            .color(p.accent_text),
+                        );
+                    });
+                });
+        } else {
+            let cooldown_remaining = self.unlock_cooldown_until.and_then(|until| {
+                let now = Instant::now();
+                (now < until).then(|| until.duration_since(now).as_secs() + 1)
+            });
+            if cooldown_remaining.is_some() {
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
+            let (btn_text, icon) = if let Some(secs) = cooldown_remaining {
+                (format!("Try again in {secs}s"), Icon::Clock)
+            } else if self.vault_exists {
+                ("Unlock vault".to_owned(), Icon::Lock)
+            } else {
+                ("Create encrypted vault".to_owned(), Icon::ShieldCheck)
+            };
+            if Btn::primary(&btn_text)
+                .icon(icon)
+                .width(width)
+                .height(44.0)
+                .enabled(interactive && cooldown_remaining.is_none())
+                .show(ui, p)
+                .clicked()
+            {
+                submit = true;
+            }
+        }
+
+        ui.add_space(16.0);
+        ui.vertical_centered(|ui| {
+            ui.horizontal(|ui| {
+                let txt = "Zero-knowledge — your master password is never stored";
+                let tw = super::widgets::text_width(
+                    ui,
+                    txt,
+                    FontId::new(11.5, FontFamily::Proportional),
+                ) + 18.0;
+                ui.add_space(((ui.available_width() - tw) * 0.5).max(0.0));
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let (ir, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                paint_icon(ui.painter(), ir, Icon::ShieldCheck, p.success);
+                ui.label(RichText::new(txt).size(11.5).color(p.text_muted));
+            });
+        });
+
+        if !split {
+            ui.add_space(14.0);
+            ui.vertical_centered(|ui| {
+                ui.horizontal(|ui| {
+                    let labels = ["AES-256-GCM", "Argon2id", "Offline"];
+                    let est = 3.0 * 84.0;
+                    ui.add_space(((ui.available_width() - est) * 0.5).max(0.0));
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for l in labels {
+                        pill(ui, l, p.accent_text, p.accent_soft);
+                    }
+                });
+            });
+        }
+
+        if pick_open {
+            self.pick_open_existing_vault();
+        }
+        if pick_new {
+            self.pick_new_vault_location();
+        }
+        if submit && interactive {
+            if self.vault_exists {
+                self.attempt_unlock_vault();
+            } else {
+                self.attempt_create_vault();
+            }
+        }
     }
 
     pub(super) fn render_splash_overlay(&mut self, ctx: &egui::Context, p: &Palette) {
@@ -405,7 +549,6 @@ impl PasswordManagerApp {
 
         let raw_t = (elapsed / LOAD_DURATION_SECS).clamp(0.0, 1.0);
         let progress = 1.0 - (1.0 - raw_t).powi(3);
-
         let fade_in = (elapsed / 0.22).clamp(0.0, 1.0);
         let fade_out = if elapsed > LOAD_DURATION_SECS {
             1.0 - ((elapsed - LOAD_DURATION_SECS) / FADE_DURATION_SECS).clamp(0.0, 1.0)
@@ -416,11 +559,11 @@ impl PasswordManagerApp {
         let content_alpha = fade_in * fade_out;
 
         let stage_text = if progress < 0.36 {
-            "Initializing vault engine..."
+            "Initializing crypto engine…"
         } else if progress < 0.76 {
-            "Checking encrypted storage..."
+            "Checking encrypted storage…"
         } else if progress < 0.98 {
-            "Preparing secure workspace..."
+            "Preparing secure workspace…"
         } else {
             "Ready"
         };
@@ -441,57 +584,54 @@ impl PasswordManagerApp {
                 );
 
                 let center = rect.center();
-                let pulse = (elapsed * 3.2).sin() * 0.5 + 0.5;
+                let pulse = (elapsed * 3.0).sin() * 0.5 + 0.5;
                 let emblem_center = egui::pos2(center.x, center.y - 58.0);
-                let ring_r = 48.0 + pulse * 6.0;
-                painter.circle_filled(
+                paint_glow(
+                    painter,
                     emblem_center,
-                    ring_r + 14.0,
-                    mul_alpha(p.accent, 0.06 * content_alpha),
+                    150.0 + pulse * 12.0,
+                    mul_alpha(p.accent, 0.32 * content_alpha),
                 );
                 painter.circle_stroke(
                     emblem_center,
-                    ring_r,
+                    58.0 + pulse * 5.0,
                     Stroke::new(
                         1.2_f32,
-                        mul_alpha(p.accent, (0.18 + 0.14 * pulse) * content_alpha),
+                        mul_alpha(p.accent, (0.16 + 0.14 * pulse) * content_alpha),
                     ),
                 );
 
-                let mark_rect = egui::Rect::from_center_size(emblem_center, Vec2::splat(86.0));
+                let mark_rect = egui::Rect::from_center_size(emblem_center, Vec2::splat(84.0));
                 paint_app_logo(painter, mark_rect, self.logo_tex.as_ref(), content_alpha, p);
 
                 painter.text(
-                    egui::pos2(center.x, center.y + 12.0),
+                    egui::pos2(center.x, center.y + 14.0),
                     Align2::CENTER_CENTER,
-                    "RustVault",
-                    FontId::new(24.0, semibold_family()),
+                    "MyPassKey",
+                    FontId::new(26.0, bold_family()),
                     mul_alpha(p.text_primary, content_alpha),
                 );
                 painter.text(
-                    egui::pos2(center.x, center.y + 37.0),
+                    egui::pos2(center.x, center.y + 40.0),
                     Align2::CENTER_CENTER,
-                    "Encrypted Password Vault",
+                    "Encrypted password vault",
                     FontId::new(13.0, FontFamily::Proportional),
                     mul_alpha(p.text_muted, content_alpha),
                 );
 
-                let bar_w = (screen.width() - 80.0).clamp(180.0, 248.0);
-                let bar_h = 4.0;
+                let bar_w = (screen.width() - 80.0).clamp(180.0, 260.0);
                 let bar_rect = egui::Rect::from_center_size(
-                    egui::pos2(center.x, center.y + 72.0),
-                    Vec2::new(bar_w, bar_h),
+                    egui::pos2(center.x, center.y + 76.0),
+                    Vec2::new(bar_w, 4.0),
                 );
                 painter.rect_filled(
                     bar_rect,
                     CornerRadius::same(2),
                     mul_alpha(p.border_subtle, content_alpha),
                 );
-
                 let fill_w = (bar_w * progress).max(6.0);
-                let fill_rect = egui::Rect::from_min_size(bar_rect.min, Vec2::new(fill_w, bar_h));
                 painter.rect_filled(
-                    fill_rect,
+                    egui::Rect::from_min_size(bar_rect.min, Vec2::new(fill_w, 4.0)),
                     CornerRadius::same(2),
                     mul_alpha(p.accent, content_alpha),
                 );
@@ -504,11 +644,10 @@ impl PasswordManagerApp {
                     FontId::new(11.5, FontFamily::Proportional),
                     mul_alpha(p.text_muted, content_alpha),
                 );
-                let pct = format!("{:.0}%", (progress * 100.0).round());
                 painter.text(
                     egui::pos2(bar_rect.right(), meta_y),
                     Align2::RIGHT_CENTER,
-                    pct,
+                    format!("{:.0}%", (progress * 100.0).round()),
                     FontId::new(11.5, FontFamily::Monospace),
                     mul_alpha(p.text_secondary, content_alpha),
                 );
@@ -524,4 +663,30 @@ impl PasswordManagerApp {
 
         ctx.request_repaint();
     }
+}
+
+fn footer_credit(ui: &mut Ui, muted: Color32, link: Color32, center: bool) {
+    ui.horizontal(|ui| {
+        let notice = format!("{APP_COPYRIGHT_NOTICE}  ·  ");
+        if center {
+            let total_w = super::widgets::text_width(
+                ui,
+                &format!("{notice}{APP_WEBSITE_DISPLAY}"),
+                FontId::new(11.5, FontFamily::Proportional),
+            );
+            ui.add_space(((ui.available_width() - total_w) * 0.5).max(0.0));
+        }
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.label(RichText::new(notice).size(11.5).color(muted));
+        let resp = ui
+            .add(
+                egui::Label::new(RichText::new(APP_WEBSITE_DISPLAY).size(11.5).color(link))
+                    .sense(Sense::click()),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(APP_WEBSITE_URL);
+        if resp.clicked() {
+            let _ = open::that(APP_WEBSITE_URL);
+        }
+    });
 }

@@ -1,18 +1,18 @@
-RustVault — Encrypted Password Manager
+MyPassKey — Encrypted Password Manager
 Copyright © 2026 Developed by Udavin Wijesundara
 Website: https://udavinwijesundara.com
 
 END-USER SOFTWARE NOTICE
 
 1. Offline & Local Storage
-   RustVault encrypts and stores your credentials locally on your device using
+   MyPassKey encrypts and stores your credentials locally on your device using
    app-bound Argon2id (RFC 9106) and AES-256-GCM authenticated encryption.
-   RustVault never transmits your master password or vault contents over the internet.
+   MyPassKey never transmits your master password or vault contents over the internet.
 
 2. Master Password Responsibility
-   Because RustVault operates strictly offline with zero-knowledge encryption,
+   Because MyPassKey operates strictly offline with zero-knowledge encryption,
    your Master Password cannot be recovered or reset if lost. Keep regular
-   encrypted backups (.rvbackup) in a safe location.
+   encrypted backups (.mpkbackup) in a safe location.
 
 3. Disclaimer
    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR

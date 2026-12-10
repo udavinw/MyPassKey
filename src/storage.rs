@@ -14,7 +14,7 @@ use crate::crypto::{
 };
 use crate::model::{ThemeMode, VaultData};
 
-pub const VAULT_DEFAULT_FILENAME: &str = "vault.rvault";
+pub const VAULT_DEFAULT_FILENAME: &str = "vault.mpk";
 pub const VAULT_LEGACY_FILENAME: &str = "vault.enc";
 
 #[derive(Debug)]
@@ -85,14 +85,14 @@ fn config_file_path() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         std::env::var_os("APPDATA")
-            .map(|dir| PathBuf::from(dir).join("RustVault").join("config.json"))
+            .map(|dir| PathBuf::from(dir).join("MyPassKey").join("config.json"))
     }
     #[cfg(not(windows))]
     {
         std::env::var_os("HOME").map(|dir| {
             PathBuf::from(dir)
                 .join(".config")
-                .join("rustvault")
+                .join("mypasskey")
                 .join("config.json")
         })
     }
@@ -120,11 +120,11 @@ pub fn save_app_config(cfg: &AppConfig) {
     }
 }
 
-/// Resolves the default user-writable vault directory (`%APPDATA%\RustVault` on Windows).
+/// Resolves the default user-writable vault directory (`%APPDATA%\MyPassKey` on Windows).
 fn default_user_vault_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        std::env::var_os("APPDATA").map(|dir| PathBuf::from(dir).join("RustVault"))
+        std::env::var_os("APPDATA").map(|dir| PathBuf::from(dir).join("MyPassKey"))
     }
     #[cfg(not(windows))]
     {
@@ -132,15 +132,15 @@ fn default_user_vault_dir() -> Option<PathBuf> {
             PathBuf::from(dir)
                 .join(".local")
                 .join("share")
-                .join("rustvault")
+                .join("mypasskey")
         })
     }
 }
 
 /// Resolves the initial vault path:
 /// 1. User's previously selected custom path (from `AppConfig`), if set.
-/// 2. Existing portable `vault.rvault` or legacy `vault.enc` next to the executable.
-/// 3. User-writable application data folder (`%APPDATA%\RustVault\vault.rvault`) so
+/// 2. Existing portable `vault.mpk` or legacy `vault.enc` next to the executable.
+/// 3. User-writable application data folder (`%APPDATA%\MyPassKey\vault.mpk`) so
 ///    installations in read-only directories like `Program Files` always work out of the box.
 pub fn resolve_initial_vault_path(cfg: &AppConfig) -> PathBuf {
     if let Some(saved) = &cfg.vault_path {
@@ -238,7 +238,7 @@ pub fn verify_session_password(
 }
 
 /// Authorizes with the vault's Master / Admin password and exports all data into a dedicated
-/// app-bound encrypted `.rvbackup` file that cannot be read outside RustVault.
+/// app-bound encrypted `.mpkbackup` file that cannot be read outside MyPassKey.
 pub fn export_encrypted_data(
     dest_path: &Path,
     session: &UnlockedSession,
@@ -254,7 +254,7 @@ pub fn export_encrypted_data(
     atomic_write_bytes(dest_path, &encrypted)
 }
 
-/// Decrypts an encrypted `.rvbackup` (or `.rvault`/`.enc`) file using the required Master / Admin password.
+/// Decrypts an encrypted `.mpkbackup` (or `.mpk`/`.enc`) file using the required Master / Admin password.
 pub fn read_encrypted_import(
     src_path: &Path,
     admin_password: &str,

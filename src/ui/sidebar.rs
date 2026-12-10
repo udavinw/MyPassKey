@@ -1,22 +1,25 @@
-//! Left navigation rail, custom category management, Recycle Bin link, and responsive drawer.
+//! Left navigation: vault views, password-health card, categories, and the
+//! responsive slide-over drawer used on narrow windows.
 
 use egui::{
-    Align, Button, Color32, CornerRadius, FontId, Frame, Id, Key, Layout, Margin, RichText,
-    ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2,
+    Align, CornerRadius, FontId, Frame, Id, Key, Layout, Margin, Rect, RichText, ScrollArea, Sense,
+    Stroke, TextEdit, Ui, Vec2,
 };
-use rust_vault::model::{ThemeMode, DEFAULT_CATEGORIES};
-use rust_vault::password_gen::generate_password;
+use mypasskey::model::DEFAULT_CATEGORIES;
+use mypasskey::password_gen::generate_password;
 
 use crate::icons::{draw_app_logo, icon_button, Icon};
-use crate::theme::{semibold_family, Palette};
+use crate::theme::{bold_family, semibold_family, Palette, RADIUS_LG};
 
-use super::widgets::{sidebar_action_row, sidebar_nav_row};
+use super::widgets::{eyebrow, hline, sidebar_nav_row, Btn, NavRow, Tone};
 use super::{CategoryFilter, PasswordManagerApp, ToastKind};
+
+const SIDEBAR_W: f32 = 248.0;
 
 impl PasswordManagerApp {
     pub(super) fn render_sidebar_column(&mut self, ctx: &egui::Context, p: &Palette) {
         egui::SidePanel::left("nav_sidebar")
-            .exact_width(222.0)
+            .exact_width(SIDEBAR_W)
             .resizable(false)
             .show_separator_line(false)
             .frame(
@@ -41,15 +44,8 @@ impl PasswordManagerApp {
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
                 let resp = ui.allocate_rect(screen, Sense::click());
-                ui.painter().rect_filled(
-                    screen,
-                    CornerRadius::ZERO,
-                    Color32::from_black_alpha(if self.theme_mode == ThemeMode::Light {
-                        62
-                    } else {
-                        110
-                    }),
-                );
+                ui.painter()
+                    .rect_filled(screen, CornerRadius::ZERO, p.scrim);
                 if resp.clicked() {
                     self.drawer_open = false;
                 }
@@ -61,10 +57,12 @@ impl PasswordManagerApp {
             .show(ctx, |ui| {
                 Frame::new()
                     .fill(p.bg_sidebar)
+                    .shadow(p.float_shadow())
                     .inner_margin(Margin::symmetric(12, 14))
                     .show(ui, |ui| {
-                        ui.set_min_size(Vec2::new(234.0, screen.height() - 28.0));
-                        ui.set_max_size(Vec2::new(234.0, screen.height() - 28.0));
+                        let size = Vec2::new(SIDEBAR_W + 12.0, screen.height() - 28.0);
+                        ui.set_min_size(size);
+                        ui.set_max_size(size);
                         self.render_sidebar_contents(ui, p, true);
                     });
             });
@@ -75,18 +73,9 @@ impl PasswordManagerApp {
             return;
         };
 
-        let total_count = session
-            .data
-            .entries
-            .iter()
-            .filter(|e| !e.is_deleted())
-            .count();
-        let fav_count = session
-            .data
-            .entries
-            .iter()
-            .filter(|e| !e.is_deleted() && e.favorite)
-            .count();
+        let active = || session.data.entries.iter().filter(|e| !e.is_deleted());
+        let total_count = active().count();
+        let fav_count = active().filter(|e| e.favorite).count();
         let trash_count = session
             .data
             .entries
@@ -98,11 +87,8 @@ impl PasswordManagerApp {
             .categories
             .iter()
             .map(|cat| {
-                let count = session
-                    .data
-                    .entries
-                    .iter()
-                    .filter(|e| !e.is_deleted() && e.category.eq_ignore_ascii_case(cat))
+                let count = active()
+                    .filter(|e| e.category.eq_ignore_ascii_case(cat))
                     .count();
                 let is_default = DEFAULT_CATEGORIES
                     .iter()
@@ -110,22 +96,23 @@ impl PasswordManagerApp {
                 (cat.clone(), count, is_default)
             })
             .collect();
+        let weak_count = self.health.weak_count();
+        let reused_count = self.health.reused_count();
+        let score = self.health.score();
 
-        let lock_timer = self.remaining_auto_lock_short();
+        let mut new_filter: Option<CategoryFilter> = None;
         let mut category_to_delete: Option<String> = None;
         let mut category_to_add: Option<String> = None;
-        let mut trigger_new = false;
         let mut trigger_generator = false;
-        let mut trigger_lock = false;
+
+        ui.spacing_mut().item_spacing.y = 2.0;
 
         if is_drawer {
             ui.horizontal(|ui| {
-                ui.add_space(2.0);
-                draw_app_logo(ui, self.logo_tex.as_ref(), 26.0, p);
-                ui.add_space(2.0);
+                draw_app_logo(ui, self.logo_tex.as_ref(), 28.0, p);
                 ui.label(
-                    RichText::new("RustVault")
-                        .font(FontId::new(15.0, semibold_family()))
+                    RichText::new("MyPassKey")
+                        .font(FontId::new(15.5, bold_family()))
                         .color(p.text_primary),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -133,7 +120,7 @@ impl PasswordManagerApp {
                         ui,
                         Icon::Close,
                         "Close menu",
-                        28.0,
+                        30.0,
                         p.text_muted,
                         p.bg_hover,
                     )
@@ -143,82 +130,157 @@ impl PasswordManagerApp {
                     }
                 });
             });
-            ui.add_space(12.0);
+            ui.add_space(14.0);
         }
 
-        let new_btn = Button::new(
-            RichText::new("+ New Entry")
-                .font(FontId::new(13.0, semibold_family()))
-                .color(p.on_accent),
-        )
-        .fill(p.accent)
-        .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(8));
-        if ui
-            .add_sized([ui.available_width(), 34.0], new_btn)
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("Add a new password record (Ctrl+N)")
-            .clicked()
-        {
-            trigger_new = true;
-        }
-
-        ui.add_space(14.0);
-
-        if sidebar_nav_row(
-            ui,
-            "All Items",
-            total_count,
-            self.filter == CategoryFilter::All,
-            Icon::Grid,
-            if self.filter == CategoryFilter::All {
-                p.accent
-            } else {
-                p.text_muted
-            },
-            p,
-        ) {
-            self.filter = CategoryFilter::All;
-            if is_drawer {
-                self.drawer_open = false;
-            }
-        }
-        if sidebar_nav_row(
-            ui,
-            "Favorites",
-            fav_count,
-            self.filter == CategoryFilter::Favorites,
-            Icon::StarFilled,
-            p.star_gold,
-            p,
-        ) {
-            self.filter = CategoryFilter::Favorites;
-            if is_drawer {
-                self.drawer_open = false;
-            }
-        }
-
-        ui.add_space(16.0);
-
-        ui.horizontal(|ui| {
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new("CATEGORIES")
-                    .font(FontId::new(10.5, semibold_family()))
-                    .color(p.text_muted),
+        // ---- Vault views ----------------------------------------------------
+        for (filter, label, count, icon, tint) in [
+            (
+                CategoryFilter::All,
+                "All items",
+                total_count,
+                Icon::Grid,
+                None,
+            ),
+            (
+                CategoryFilter::Favorites,
+                "Favorites",
+                fav_count,
+                Icon::StarFilled,
+                Some(p.star_gold),
+            ),
+        ] {
+            let selected = self.filter == filter;
+            let resp = sidebar_nav_row(
+                ui,
+                p,
+                &NavRow {
+                    label,
+                    count: Some(count),
+                    selected,
+                    icon,
+                    icon_tint: tint.unwrap_or(if selected {
+                        p.accent_text
+                    } else {
+                        p.text_muted
+                    }),
+                    trailing_reserve: 0.0,
+                    count_tone: None,
+                },
             );
+            if resp.clicked() {
+                new_filter = Some(filter);
+            }
+        }
+
+        // ---- Password health ----------------------------------------------
+        ui.add_space(16.0);
+        ui.horizontal(|ui| {
+            ui.add_space(10.0);
+            eyebrow(ui, "Security", p);
+        });
+        ui.add_space(6.0);
+        Frame::new()
+            .fill(p.bg_surface)
+            .stroke(Stroke::new(1.0_f32, p.border_subtle))
+            .corner_radius(CornerRadius::same(RADIUS_LG))
+            .inner_margin(Margin::same(6))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                Frame::new()
+                    .inner_margin(Margin {
+                        left: 8,
+                        right: 8,
+                        top: 6,
+                        bottom: 8,
+                    })
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Vault health")
+                                    .font(FontId::new(12.5, semibold_family()))
+                                    .color(p.text_secondary),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let (txt, col) = match score {
+                                    Some(s) => (format!("{s}%"), score_color(p, s)),
+                                    None => ("—".to_owned(), p.text_muted),
+                                };
+                                ui.label(
+                                    RichText::new(txt)
+                                        .font(FontId::new(15.0, bold_family()))
+                                        .color(col),
+                                );
+                            });
+                        });
+                        let (bar, _) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 6.0),
+                            Sense::hover(),
+                        );
+                        ui.painter()
+                            .rect_filled(bar, CornerRadius::same(3), p.bg_hover);
+                        if let Some(s) = score {
+                            let fill_w = (bar.width() * f32::from(s) / 100.0).max(6.0);
+                            ui.painter().rect_filled(
+                                Rect::from_min_size(bar.min, Vec2::new(fill_w, bar.height())),
+                                CornerRadius::same(3),
+                                score_color(p, s),
+                            );
+                        }
+                    });
+                for (filter, label, count, icon, tone) in [
+                    (
+                        CategoryFilter::Weak,
+                        "Weak passwords",
+                        weak_count,
+                        Icon::Alert,
+                        Tone::Danger,
+                    ),
+                    (
+                        CategoryFilter::Reused,
+                        "Reused passwords",
+                        reused_count,
+                        Icon::Repeat,
+                        Tone::Warning,
+                    ),
+                ] {
+                    let selected = self.filter == filter;
+                    let resp = sidebar_nav_row(
+                        ui,
+                        p,
+                        &NavRow {
+                            label,
+                            count: Some(count),
+                            selected,
+                            icon,
+                            icon_tint: if count > 0 {
+                                tone.colors(p).0
+                            } else {
+                                p.text_muted
+                            },
+                            trailing_reserve: 0.0,
+                            count_tone: Some(tone),
+                        },
+                    );
+                    if resp.clicked() {
+                        new_filter = Some(filter);
+                    }
+                }
+            });
+
+        // ---- Categories -----------------------------------------------------
+        ui.add_space(16.0);
+        ui.horizontal(|ui| {
+            ui.add_space(10.0);
+            eyebrow(ui, "Categories", p);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let icon = if self.adding_category {
-                    Icon::Close
+                let (icon, tip) = if self.adding_category {
+                    (Icon::Close, "Cancel")
                 } else {
-                    Icon::Plus
+                    (Icon::Plus, "New category")
                 };
-                let tip = if self.adding_category {
-                    "Cancel"
-                } else {
-                    "New category"
-                };
-                if icon_button(ui, icon, tip, 22.0, p.text_muted, p.bg_hover).clicked() {
+                if icon_button(ui, icon, tip, 24.0, p.text_muted, p.bg_hover).clicked() {
                     self.adding_category = !self.adding_category;
                     self.needs_category_focus = self.adding_category;
                     self.new_category_name.clear();
@@ -229,171 +291,171 @@ impl PasswordManagerApp {
 
         if self.adding_category {
             ui.add_space(6.0);
-            let avail_w = ui.available_width();
+            let row_w = ui.available_width();
             let gap = 6.0;
-            let btn_w = 46.0;
-            let edit_w = (avail_w - btn_w - gap).max(90.0);
-
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                let resp = ui.add_sized(
-                    [edit_w, 28.0],
-                    TextEdit::singleline(&mut self.new_category_name)
-                        .hint_text("Category name...")
-                        .margin(Margin::symmetric(8, 5)),
-                );
-                if self.needs_category_focus {
-                    resp.request_focus();
-                    self.needs_category_focus = false;
-                }
-                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
-                    self.adding_category = false;
-                    self.new_category_name.clear();
-                    self.category_error = None;
-                }
-                let add_btn = Button::new(
-                    RichText::new("Add")
-                        .font(FontId::new(12.0, semibold_family()))
-                        .color(p.on_accent),
-                )
-                .fill(p.accent)
-                .stroke(Stroke::NONE)
-                .corner_radius(CornerRadius::same(6));
-                if ui
-                    .add_sized([btn_w, 28.0], add_btn)
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                    || enter
-                {
-                    category_to_add = Some(self.new_category_name.clone());
-                }
-            });
+            let btn_w = 50.0;
+            let edit_w = (row_w - btn_w - gap).max(80.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(row_w, 30.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    let resp = ui.add_sized(
+                        [edit_w, 30.0],
+                        TextEdit::singleline(&mut self.new_category_name)
+                            .hint_text("Category name")
+                            .desired_width((edit_w - 18.0).max(40.0))
+                            .vertical_align(Align::Center)
+                            .margin(Margin::symmetric(8, 6)),
+                    );
+                    if self.needs_category_focus {
+                        resp.request_focus();
+                        self.needs_category_focus = false;
+                    }
+                    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+                        self.adding_category = false;
+                        self.new_category_name.clear();
+                        self.category_error = None;
+                    }
+                    if Btn::primary("Add")
+                        .height(30.0)
+                        .width(btn_w)
+                        .show(ui, p)
+                        .clicked()
+                        || enter
+                    {
+                        category_to_add = Some(self.new_category_name.clone());
+                    }
+                },
+            );
             if let Some(err) = &self.category_error {
                 ui.add_space(2.0);
-                ui.add(egui::Label::new(RichText::new(err).size(11.0).color(p.danger)).wrap());
+                ui.add(egui::Label::new(RichText::new(err).size(11.5).color(p.danger)).wrap());
             }
         }
-
         ui.add_space(4.0);
 
+        let bottom_reserved = 84.0;
         ScrollArea::vertical()
             .id_salt(if is_drawer {
                 "drawer_cats"
             } else {
                 "sidebar_cats"
             })
-            .max_height((ui.available_height() - 160.0).max(70.0))
+            .max_height((ui.available_height() - bottom_reserved).max(64.0))
+            .auto_shrink([false, true])
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
                 for (cat, count, is_default) in &categories_with_counts {
-                    let is_selected = self.filter == CategoryFilter::Category(cat.clone());
-                    ui.horizontal(|ui| {
-                        let row_w = if *is_default {
-                            ui.available_width()
-                        } else {
-                            (ui.available_width() - 28.0).max(80.0)
-                        };
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(row_w, 32.0),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
-                                if sidebar_nav_row(
-                                    ui,
-                                    cat,
-                                    *count,
-                                    is_selected,
-                                    Icon::Folder,
-                                    if is_selected { p.accent } else { p.text_muted },
-                                    p,
-                                ) {
-                                    self.filter = CategoryFilter::Category(cat.clone());
-                                    if is_drawer {
-                                        self.drawer_open = false;
-                                    }
-                                }
+                    let filter = CategoryFilter::Category(cat.clone());
+                    let selected = self.filter == filter;
+                    let resp = sidebar_nav_row(
+                        ui,
+                        p,
+                        &NavRow {
+                            label: cat,
+                            count: Some(*count),
+                            selected,
+                            icon: Icon::Folder,
+                            icon_tint: if selected {
+                                p.accent_text
+                            } else {
+                                p.text_muted
                             },
-                        );
-                        if !is_default
-                            && icon_button(
-                                ui,
+                            trailing_reserve: if *is_default { 0.0 } else { 22.0 },
+                            count_tone: None,
+                        },
+                    );
+                    let row_rect = resp.rect;
+                    if resp.clicked() {
+                        new_filter = Some(filter);
+                    }
+                    if !*is_default {
+                        let show_delete = ui.rect_contains_pointer(row_rect) || selected;
+                        if show_delete {
+                            let btn_rect = Rect::from_center_size(
+                                egui::pos2(row_rect.right() - 16.0, row_rect.center().y),
+                                Vec2::splat(22.0),
+                            );
+                            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(btn_rect));
+                            if icon_button(
+                                &mut child,
                                 Icon::Close,
-                                "Delete custom category",
-                                20.0,
+                                "Delete category",
+                                22.0,
                                 p.text_muted,
                                 p.danger_soft,
                             )
                             .clicked()
-                        {
-                            category_to_delete = Some(cat.clone());
+                            {
+                                category_to_delete = Some(cat.clone());
+                            }
                         }
-                    });
+                    }
                 }
             });
 
+        // ---- Bottom ---------------------------------------------------------
         ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-            if sidebar_action_row(
-                ui,
-                "Lock Vault",
-                Some(&lock_timer),
-                Icon::Lock,
-                p.danger,
-                p.danger_soft,
-                p,
-            ) {
-                trigger_lock = true;
-            }
-            if sidebar_action_row(
-                ui,
-                "Password Generator",
-                None,
-                Icon::Key,
-                p.text_secondary,
-                p.bg_hover,
-                p,
-            ) {
-                trigger_generator = true;
-            }
-            ui.add_space(4.0);
-            let (div_r, _) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-            ui.painter()
-                .rect_filled(div_r, CornerRadius::ZERO, p.border_subtle);
-            ui.add_space(4.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
             let bin_selected = self.filter == CategoryFilter::RecycleBin;
             if sidebar_nav_row(
                 ui,
-                "Recycle Bin",
-                trash_count,
-                bin_selected,
-                Icon::Trash,
-                if bin_selected {
-                    p.accent
-                } else if trash_count > 0 {
-                    p.danger
-                } else {
-                    p.text_muted
-                },
                 p,
-            ) {
-                self.filter = CategoryFilter::RecycleBin;
-                self.confirm_empty_bin = false;
-                if is_drawer {
-                    self.drawer_open = false;
-                }
+                &NavRow {
+                    label: "Recycle Bin",
+                    count: Some(trash_count),
+                    selected: bin_selected,
+                    icon: Icon::Trash,
+                    icon_tint: if bin_selected {
+                        p.accent_text
+                    } else {
+                        p.text_muted
+                    },
+                    trailing_reserve: 0.0,
+                    count_tone: None,
+                },
+            )
+            .clicked()
+            {
+                new_filter = Some(CategoryFilter::RecycleBin);
             }
+            if sidebar_nav_row(
+                ui,
+                p,
+                &NavRow {
+                    label: "Password generator",
+                    count: None,
+                    selected: false,
+                    icon: Icon::Key,
+                    icon_tint: p.text_muted,
+                    trailing_reserve: 0.0,
+                    count_tone: None,
+                },
+            )
+            .clicked()
+            {
+                trigger_generator = true;
+            }
+            ui.add_space(6.0);
+            hline(ui, p.border_subtle);
+            ui.add_space(6.0);
         });
 
-        if trigger_new {
-            self.start_new_entry();
+        if let Some(f) = new_filter {
+            if f == CategoryFilter::RecycleBin {
+                self.confirm_empty_bin = false;
+            }
+            self.filter = f;
+            if is_drawer {
+                self.drawer_open = false;
+            }
         }
         if trigger_generator {
             self.generated_preview = generate_password(&self.generator_opts);
             self.show_generator_modal = true;
             self.drawer_open = false;
-        }
-        if trigger_lock {
-            self.lock_vault(Some("Vault locked"));
-            return;
         }
         if let Some(new_cat) = category_to_add {
             if let Some(session) = &mut self.session {
@@ -412,19 +474,17 @@ impl PasswordManagerApp {
             }
         }
         if let Some(del_cat) = category_to_delete {
-            if let Some(session) = &mut self.session {
-                match session.data.remove_category(&del_cat) {
-                    Ok(()) => {
-                        if self.filter == CategoryFilter::Category(del_cat.clone()) {
-                            self.filter = CategoryFilter::All;
-                        }
-                        if self.persist_session() {
-                            self.show_toast(format!("Removed '{del_cat}'"), ToastKind::Info);
-                        }
-                    }
-                    Err(err) => self.show_toast(err.to_string(), ToastKind::Error),
-                }
-            }
+            self.request_delete_category(&del_cat);
         }
+    }
+}
+
+fn score_color(p: &Palette, score: u8) -> egui::Color32 {
+    if score >= 80 {
+        p.success
+    } else if score >= 50 {
+        p.warning
+    } else {
+        p.danger
     }
 }

@@ -1,735 +1,227 @@
-//! Centered modal popups: View Record, Add/Edit Record, Export Data, Import/Restore,
-//! Password Generator, and Settings.
+//! Modal dialogs built on the shared modal shell: View (narrow windows), New/Edit,
+//! Password Generator, Settings, Export, Import/Restore, and delete confirmation.
 
 use std::time::Instant;
 
-use chrono::Utc;
 use egui::{
-    Align, Align2, Button, Color32, ComboBox, CornerRadius, FontId, Frame, Id, Key, Layout, Margin,
-    RichText, ScrollArea, Sense, Stroke, TextEdit, Vec2,
+    Align, ComboBox, CornerRadius, FontId, Frame, Id, Key, Layout, Margin, RichText, Sense, Stroke,
+    TextEdit, Ui, Vec2,
 };
-use rust_vault::browser::BrowserChoice;
-use rust_vault::model::ThemeMode;
-use rust_vault::password_gen::generate_password;
-use rust_vault::storage::ImportMode;
-use rust_vault::{APP_COPYRIGHT_NOTICE, APP_WEBSITE_DISPLAY, APP_WEBSITE_URL};
+use mypasskey::browser::BrowserChoice;
+use mypasskey::model::ThemeMode;
+use mypasskey::password_gen::generate_password;
+use mypasskey::storage::ImportMode;
+use mypasskey::{APP_COPYRIGHT_NOTICE, APP_WEBSITE_DISPLAY, APP_WEBSITE_URL};
 
-use crate::icons::{icon_button, Icon};
-use crate::theme::{semibold_family, Palette};
+use crate::icons::{draw_app_logo, icon_button, paint_icon, Icon};
+use crate::theme::{bold_family, semibold_family, Palette, RADIUS_LG, RADIUS_MD};
 
 use super::widgets::{
-    colorized_password_job, form_label, render_generator_controls, render_segmented_strength,
-    section_heading, subtle_divider,
+    alert, avatar, card, colorized_password_job, eyebrow, form_label, modal_footer,
+    paint_icon_tile, password_input, render_generator_controls, render_segmented_strength,
+    segmented, settings_row, show_modal, subtle_divider, text_input, Btn, ModalSpec, PasswordInput,
+    Tone,
 };
-use super::{PasswordManagerApp, ToastKind};
+use super::{CategoryFilter, PasswordManagerApp, PendingDeleteConfirm, ToastKind};
 
 impl PasswordManagerApp {
     pub(super) fn render_view_modal(&mut self, ctx: &egui::Context, p: &Palette) {
         let Some(view_id) = self.viewing_entry_id.clone() else {
             return;
         };
-
         let entry = self
             .session
             .as_ref()
             .and_then(|s| s.data.entries.iter().find(|e| e.id == view_id).cloned());
-
         let Some(entry) = entry else {
             self.viewing_entry_id = None;
             return;
         };
 
-        let browser_short = self.preferred_browser().short_label();
-        let is_trashed = entry.is_deleted();
-        let days_left = entry.days_until_purge(Utc::now().timestamp());
-        let mut open = true;
-        let mut close_clicked = false;
-        let mut act_copy: Option<(String, &'static str, bool, String)> = None;
-        let mut act_open_url: Option<String> = None;
-        let mut act_edit = false;
-        let mut act_toggle_fav = false;
-        let mut act_move_to_trash = false;
-        let mut act_restore = false;
-        let mut act_confirm_delete_forever = false;
+        let spec = ModalSpec::new("view_entry_modal", &entry.title, Icon::Key, 500.0)
+            .subtitle(&entry.category);
+        let (closed, actions) = show_modal(ctx, p, &spec, |ui| {
+            self.entry_details_ui(ui, p, &entry, true)
+        });
 
-        let modal_w = (ctx.screen_rect().width() - 32.0).clamp(320.0, 480.0);
-        let modal_h = (ctx.screen_rect().height() - 56.0).clamp(340.0, 520.0);
-
-        egui::Window::new(&entry.title)
-            .id(Id::new("view_entry_modal"))
-            .order(egui::Order::Foreground)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .fixed_size(Vec2::new(modal_w, modal_h))
-            .show(ctx, |ui| {
-                ScrollArea::vertical().show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        Frame::new()
-                            .fill(p.bg_elevated)
-                            .stroke(Stroke::new(1.0_f32, p.border_subtle))
-                            .corner_radius(CornerRadius::same(6))
-                            .inner_margin(Margin::symmetric(9, 4))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(&entry.category)
-                                        .font(FontId::new(11.5, semibold_family()))
-                                        .color(p.text_secondary),
-                                );
-                            });
-
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let star_icon = if entry.favorite {
-                                Icon::StarFilled
-                            } else {
-                                Icon::Star
-                            };
-                            let star_col = if entry.favorite {
-                                p.star_gold
-                            } else {
-                                p.text_muted
-                            };
-                            if icon_button(
-                                ui,
-                                star_icon,
-                                if entry.favorite {
-                                    "Remove from Favorites"
-                                } else {
-                                    "Add to Favorites"
-                                },
-                                28.0,
-                                star_col,
-                                p.bg_hover,
-                            )
-                            .clicked()
-                            {
-                                act_toggle_fav = true;
-                            }
-                        });
-                    });
-
-                    if is_trashed {
-                        ui.add_space(10.0);
-                        Frame::new()
-                            .fill(p.bg_elevated)
-                            .stroke(Stroke::new(1.0_f32, p.warning))
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::symmetric(12, 8))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                let txt = if days_left <= 1 {
-                                    "In Recycle Bin — permanently deletes today".to_owned()
-                                } else {
-                                    format!(
-                                        "In Recycle Bin — {days_left} days left before permanent deletion"
-                                    )
-                                };
-                                ui.label(RichText::new(txt).size(12.0).color(p.warning));
-                            });
-                    }
-
-                    if self.confirm_delete_id.as_deref() == Some(entry.id.as_str()) {
-                        ui.add_space(10.0);
-                        Frame::new()
-                            .fill(p.danger_soft)
-                            .corner_radius(CornerRadius::same(9))
-                            .inner_margin(Margin::symmetric(12, 10))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new("Delete permanently? This cannot be undone.")
-                                            .font(FontId::new(12.0, semibold_family()))
-                                            .color(p.danger),
-                                    );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if ui.small_button("Cancel").clicked() {
-                                            self.confirm_delete_id = None;
-                                        }
-                                        let del_btn = Button::new(
-                                            RichText::new("Delete Forever")
-                                                .font(FontId::new(12.0, semibold_family()))
-                                                .color(Color32::WHITE),
-                                        )
-                                        .fill(p.danger)
-                                        .stroke(Stroke::NONE)
-                                        .corner_radius(CornerRadius::same(6));
-                                        if ui.add(del_btn).clicked() {
-                                            act_confirm_delete_forever = true;
-                                        }
-                                    });
-                                });
-                            });
-                    }
-
-                    ui.add_space(12.0);
-
-                    Frame::new()
-                        .fill(p.bg_elevated)
-                        .stroke(Stroke::new(1.0_f32, p.border_subtle))
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::symmetric(14, 12))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-
-                            // Username
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new("USER NAME")
-                                        .font(FontId::new(10.5, semibold_family()))
-                                        .color(p.text_muted),
-                                );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if !entry.username.is_empty() {
-                                        let key = format!("view_u_{}", entry.id);
-                                        let copied = self.is_recently_copied(&key);
-                                        let lbl = if copied { "Copied" } else { "Copy" };
-                                        if ui
-                                            .small_button(RichText::new(lbl).color(if copied {
-                                                p.success
-                                            } else {
-                                                p.text_primary
-                                            }))
-                                            .clicked()
-                                        {
-                                            act_copy = Some((
-                                                entry.username.clone(),
-                                                "Username",
-                                                false,
-                                                key,
-                                            ));
-                                        }
-                                    }
-                                });
-                            });
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(if entry.username.is_empty() {
-                                        "Not set"
-                                    } else {
-                                        &entry.username
-                                    })
-                                    .size(14.0)
-                                    .color(if entry.username.is_empty() {
-                                        p.text_muted
-                                    } else {
-                                        p.text_primary
-                                    }),
-                                )
-                                .wrap(),
-                            );
-
-                            subtle_divider(ui, p);
-
-                            // Password
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new("PASSWORD")
-                                        .font(FontId::new(10.5, semibold_family()))
-                                        .color(p.text_muted),
-                                );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    let key = format!("view_p_{}", entry.id);
-                                    let copied = self.is_recently_copied(&key);
-                                    let lbl = if copied { "Copied" } else { "Copy" };
-                                    if ui
-                                        .small_button(RichText::new(lbl).color(if copied {
-                                            p.success
-                                        } else {
-                                            p.text_primary
-                                        }))
-                                        .clicked()
-                                    {
-                                        act_copy =
-                                            Some((entry.password.clone(), "Password", true, key));
-                                    }
-                                    let eye = if self.reveal_preview_password {
-                                        Icon::EyeOff
-                                    } else {
-                                        Icon::Eye
-                                    };
-                                    if icon_button(
-                                        ui,
-                                        eye,
-                                        if self.reveal_preview_password {
-                                            "Hide password"
-                                        } else {
-                                            "Reveal password"
-                                        },
-                                        24.0,
-                                        p.text_secondary,
-                                        p.bg_hover,
-                                    )
-                                    .clicked()
-                                    {
-                                        self.reveal_preview_password =
-                                            !self.reveal_preview_password;
-                                    }
-                                });
-                            });
-                            if self.reveal_preview_password {
-                                ui.add(
-                                    egui::Label::new(colorized_password_job(&entry.password, p))
-                                        .wrap(),
-                                );
-                            } else {
-                                let dots =
-                                    "•".repeat(entry.password.chars().count().clamp(8, 22));
-                                ui.label(RichText::new(dots).size(15.0).color(p.text_primary));
-                            }
-                            ui.add_space(8.0);
-                            render_segmented_strength(ui, &entry.password, p);
-
-                            subtle_divider(ui, p);
-
-                            // URL
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new("URL")
-                                        .font(FontId::new(10.5, semibold_family()))
-                                        .color(p.text_muted),
-                                );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if !entry.url.is_empty() {
-                                        if ui
-                                            .small_button(format!("Open ({browser_short})"))
-                                            .clicked()
-                                        {
-                                            act_open_url = Some(entry.url.clone());
-                                        }
-                                        let key = format!("view_url_{}", entry.id);
-                                        let copied = self.is_recently_copied(&key);
-                                        let lbl = if copied { "Copied" } else { "Copy" };
-                                        if ui
-                                            .small_button(RichText::new(lbl).color(if copied {
-                                                p.success
-                                            } else {
-                                                p.text_primary
-                                            }))
-                                            .clicked()
-                                        {
-                                            act_copy =
-                                                Some((entry.url.clone(), "URL", false, key));
-                                        }
-                                    }
-                                });
-                            });
-                            let url_resp = ui.add(
-                                egui::Label::new(
-                                    RichText::new(if entry.url.is_empty() {
-                                        "Not set"
-                                    } else {
-                                        &entry.url
-                                    })
-                                    .size(13.5)
-                                    .color(if entry.url.is_empty() {
-                                        p.text_muted
-                                    } else {
-                                        p.accent
-                                    }),
-                                )
-                                .wrap()
-                                .sense(if entry.url.is_empty() {
-                                    Sense::hover()
-                                } else {
-                                    Sense::click()
-                                }),
-                            );
-                            if !entry.url.is_empty()
-                                && url_resp
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .clicked()
-                            {
-                                act_open_url = Some(entry.url.clone());
-                            }
-                        });
-
-                    if !entry.notes.trim().is_empty() {
-                        ui.add_space(10.0);
-                        Frame::new()
-                            .fill(p.bg_elevated)
-                            .stroke(Stroke::new(1.0_f32, p.border_subtle))
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(Margin::symmetric(14, 12))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.label(
-                                    RichText::new("NOTES")
-                                        .font(FontId::new(10.5, semibold_family()))
-                                        .color(p.text_muted),
-                                );
-                                ui.add_space(4.0);
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&entry.notes)
-                                            .size(13.0)
-                                            .color(p.text_secondary),
-                                    )
-                                    .wrap(),
-                                );
-                            });
-                    }
-
-                    ui.add_space(12.0);
-                    ui.label(
-                        RichText::new(format!(
-                            "Updated {}   •   Created {}",
-                            entry.updated_at, entry.created_at
-                        ))
-                        .size(11.0)
-                        .color(p.text_muted),
-                    );
-
-                    ui.add_space(16.0);
-                    ui.horizontal(|ui| {
-                        if is_trashed {
-                            let restore_btn = Button::new(
-                                RichText::new("Restore")
-                                    .font(FontId::new(13.0, semibold_family()))
-                                    .color(p.on_accent),
-                            )
-                            .fill(p.accent)
-                            .stroke(Stroke::NONE)
-                            .corner_radius(CornerRadius::same(7));
-                            if ui
-                                .add_sized([92.0, 33.0], restore_btn)
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                act_restore = true;
-                            }
-                        } else {
-                            let edit_btn = Button::new(
-                                RichText::new("Edit")
-                                    .font(FontId::new(13.0, semibold_family()))
-                                    .color(p.on_accent),
-                            )
-                            .fill(p.accent)
-                            .stroke(Stroke::NONE)
-                            .corner_radius(CornerRadius::same(7));
-                            if ui
-                                .add_sized([86.0, 33.0], edit_btn)
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                act_edit = true;
-                            }
-                        }
-
-                        if ui
-                            .add_sized([76.0, 33.0], Button::new("Close"))
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            close_clicked = true;
-                        }
-
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if is_trashed {
-                                let del_btn = Button::new(
-                                    RichText::new("Delete Forever")
-                                        .font(FontId::new(12.5, semibold_family()))
-                                        .color(p.danger),
-                                )
-                                .fill(p.danger_soft)
-                                .stroke(Stroke::new(1.0_f32, p.danger))
-                                .corner_radius(CornerRadius::same(7));
-                                if ui
-                                    .add_sized([116.0, 33.0], del_btn)
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .clicked()
-                                {
-                                    self.confirm_delete_id = Some(entry.id.clone());
-                                }
-                            } else if icon_button(
-                                ui,
-                                Icon::Trash,
-                                "Move to Recycle Bin (kept 30 days)",
-                                32.0,
-                                p.danger,
-                                p.danger_soft,
-                            )
-                            .clicked()
-                            {
-                                act_move_to_trash = true;
-                            }
-                        });
-                    });
-                });
-            });
-
-        if !open || close_clicked {
+        if let Some(actions) = actions {
+            self.apply_detail_actions(&entry, actions);
+        }
+        if closed {
             self.viewing_entry_id = None;
             self.reveal_preview_password = false;
-            self.confirm_delete_id = None;
-        }
-        if let Some((text, label, is_secret, key)) = act_copy {
-            self.copy_to_clipboard(&text, label, is_secret, Some(key));
-        }
-        if let Some(url) = act_open_url {
-            self.open_url(&url);
-        }
-        if act_edit {
-            self.start_edit_entry(&entry);
-        }
-        if act_toggle_fav && !is_trashed {
-            if let Some(session) = &mut self.session {
-                if let Some(e) = session.data.entries.iter_mut().find(|e| e.id == entry.id) {
-                    e.favorite = !e.favorite;
-                    e.touch();
-                }
-                self.persist_session();
-            }
-        }
-        if act_move_to_trash {
-            let moved = self
-                .session
-                .as_mut()
-                .is_some_and(|s| s.data.move_to_trash(&entry.id));
-            if moved {
-                self.viewing_entry_id = None;
-                self.selected_entry_id = None;
-                self.confirm_delete_id = None;
-                if self.persist_session() {
-                    self.show_toast("Moved to Recycle Bin (kept 30 days)", ToastKind::Info);
-                }
-            }
-        }
-        if act_restore {
-            let restored = self
-                .session
-                .as_mut()
-                .is_some_and(|s| s.data.restore_from_trash(&entry.id));
-            if restored {
-                self.viewing_entry_id = None;
-                self.selected_entry_id = None;
-                self.confirm_delete_id = None;
-                if self.persist_session() {
-                    self.show_toast("Record restored", ToastKind::Success);
-                }
-            }
-        }
-        if act_confirm_delete_forever {
-            let deleted = self
-                .session
-                .as_mut()
-                .is_some_and(|s| s.data.permanently_delete(&entry.id));
-            self.confirm_delete_id = None;
-            self.viewing_entry_id = None;
-            self.selected_entry_id = None;
-            if deleted && self.persist_session() {
-                self.show_toast("Record permanently deleted", ToastKind::Info);
-            }
         }
     }
 
     pub(super) fn render_editor_modal(&mut self, ctx: &egui::Context, p: &Palette) {
-        if self.editor_form.is_none() {
+        let Some(is_edit) = self.editor_form.as_ref().map(|f| f.editing_id.is_some()) else {
             return;
-        }
-
+        };
         let categories: Vec<String> = self
             .session
             .as_ref()
             .map(|s| s.data.categories.clone())
             .unwrap_or_default();
 
-        let title_str = self.editor_form.as_ref().map_or("Entry", |f| {
-            if f.editing_id.is_some() {
-                "Edit Entry"
-            } else {
-                "New Entry"
-            }
-        });
-
-        let mut open = true;
         let mut save_form = false;
         let mut cancel_form = false;
 
-        let modal_w = (ctx.screen_rect().width() - 32.0).clamp(320.0, 480.0);
-        let modal_h = (ctx.screen_rect().height() - 48.0).clamp(380.0, 560.0);
+        let spec = ModalSpec::new(
+            "entry_editor_modal",
+            if is_edit { "Edit item" } else { "New item" },
+            if is_edit { Icon::Pencil } else { Icon::Plus },
+            540.0,
+        )
+        .subtitle("Encrypted with AES-256-GCM as soon as you save");
 
-        egui::Window::new(title_str)
-            .order(egui::Order::Foreground)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .fixed_size(Vec2::new(modal_w, modal_h))
-            .show(ctx, |ui| {
-                let Some(form) = &mut self.editor_form else {
-                    return;
-                };
-                ScrollArea::vertical().show(ui, |ui| {
-                    let field_w = ui.available_width();
+        let generator_opts = &mut self.generator_opts;
+        let editor_form = &mut self.editor_form;
+        let (closed, _) = show_modal(ctx, p, &spec, |ui| {
+            let Some(form) = editor_form else {
+                return;
+            };
+            let field_w = ui.available_width();
 
-                    form_label(ui, "Title", p);
-                    let title_resp = ui.add(
-                        TextEdit::singleline(&mut form.title)
-                            .hint_text("e.g. GitHub, Gmail, Server Admin")
-                            .desired_width(field_w)
-                            .margin(Margin::symmetric(10, 8)),
-                    );
-                    if form.needs_title_focus {
-                        title_resp.request_focus();
-                        form.needs_title_focus = false;
-                    }
-                    ui.add_space(10.0);
+            // Title with live avatar preview.
+            form_label(ui, "Title", p);
+            ui.horizontal(|ui| {
+                avatar(ui, 38.0, &form.title, &form.url);
+                ui.add_space(2.0);
+                let w = ui.available_width();
+                let title_resp = text_input(ui, &mut form.title, "e.g. GitHub, Gmail, Bank", w);
+                if form.needs_title_focus {
+                    title_resp.request_focus();
+                    form.needs_title_focus = false;
+                }
+            });
+            ui.add_space(8.0);
 
+            let half = ((field_w - 12.0) / 2.0).floor();
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                ui.vertical(|ui| {
+                    ui.set_width(half);
                     form_label(ui, "Category", p);
                     ComboBox::from_id_salt("modal_entry_category_combo")
                         .selected_text(&form.category)
-                        .width(field_w)
+                        .width(half)
+                        .height(240.0)
                         .show_ui(ui, |ui| {
                             for cat in &categories {
                                 ui.selectable_value(&mut form.category, cat.clone(), cat);
                             }
                         });
-                    ui.add_space(10.0);
+                });
+                ui.vertical(|ui| {
+                    ui.set_width(half);
+                    form_label(ui, "Username", p);
+                    text_input(ui, &mut form.username, "name@example.com", half);
+                });
+            });
+            ui.add_space(8.0);
 
-                    form_label(ui, "User Name", p);
-                    ui.add(
-                        TextEdit::singleline(&mut form.username)
-                            .hint_text("name@example.com")
-                            .desired_width(field_w)
-                            .margin(Margin::symmetric(10, 8)),
-                    );
-                    ui.add_space(10.0);
-
-                    form_label(ui, "Password", p);
-                    ui.horizontal(|ui| {
-                        let pw_w = (field_w - 76.0).max(120.0);
-                        ui.add(
-                            TextEdit::singleline(&mut form.password)
-                                .password(!form.show_password)
-                                .hint_text("Enter or generate a password")
-                                .desired_width(pw_w)
-                                .margin(Margin::symmetric(10, 8)),
-                        );
-                        let eye = if form.show_password {
-                            Icon::EyeOff
-                        } else {
-                            Icon::Eye
-                        };
-                        if icon_button(
-                            ui,
-                            eye,
-                            if form.show_password { "Hide" } else { "Show" },
-                            32.0,
-                            p.text_secondary,
-                            p.bg_hover,
-                        )
-                        .clicked()
-                        {
-                            form.show_password = !form.show_password;
-                        }
-                        if icon_button(
-                            ui,
-                            Icon::Refresh,
-                            "Generate strong password",
-                            32.0,
-                            p.accent,
-                            p.accent_soft,
-                        )
-                        .clicked()
-                        {
-                            form.password = generate_password(&self.generator_opts);
+            form_label(ui, "Password", p);
+            ui.horizontal(|ui| {
+                let gap = 8.0;
+                let regen_w = 42.0;
+                ui.spacing_mut().item_spacing.x = gap;
+                let pw_w = (field_w - regen_w - gap).max(140.0);
+                password_input(
+                    ui,
+                    p,
+                    PasswordInput {
+                        text: &mut form.password,
+                        reveal: &mut form.show_password,
+                        hint: "Enter or generate a password",
+                        id: Id::new("editor_password_input"),
+                        width: pw_w,
+                        enabled: true,
+                        leading_icon: Some(Icon::Key),
+                    },
+                );
+                if Btn::secondary("")
+                    .icon(Icon::Refresh)
+                    .height(40.0)
+                    .width(regen_w)
+                    .tooltip("Regenerate strong password")
+                    .show(ui, p)
+                    .clicked()
+                {
+                    form.password = generate_password(generator_opts);
+                    form.show_password = true;
+                }
+            });
+            ui.add_space(4.0);
+            render_segmented_strength(ui, &form.password, p);
+            let toggle_lbl = if form.show_inline_generator {
+                "Hide generator options"
+            } else {
+                "Generator options"
+            };
+            if Btn::ghost(toggle_lbl)
+                .icon(Icon::Sliders)
+                .small()
+                .show(ui, p)
+                .clicked()
+            {
+                form.show_inline_generator = !form.show_inline_generator;
+            }
+            if form.show_inline_generator {
+                Frame::new()
+                    .fill(p.bg_elevated)
+                    .stroke(Stroke::new(1.0_f32, p.border_subtle))
+                    .corner_radius(CornerRadius::same(RADIUS_LG))
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        if render_generator_controls(ui, generator_opts, p) {
+                            form.password = generate_password(generator_opts);
                             form.show_password = true;
                         }
                     });
-                    ui.add_space(6.0);
-                    render_segmented_strength(ui, &form.password, p);
+            }
+            ui.add_space(8.0);
 
-                    ui.add_space(2.0);
-                    let toggle_lbl = if form.show_inline_generator {
-                        "Hide generator options"
-                    } else {
-                        "Generator options"
-                    };
-                    if ui
-                        .add(
-                            Button::new(RichText::new(toggle_lbl).size(12.0).color(p.accent))
-                                .frame(false),
-                        )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        form.show_inline_generator = !form.show_inline_generator;
-                    }
+            form_label(ui, "Website", p);
+            text_input(ui, &mut form.url, "https://example.com", field_w);
+            ui.add_space(8.0);
 
-                    if form.show_inline_generator {
-                        Frame::new()
-                            .fill(p.bg_elevated)
-                            .stroke(Stroke::new(1.0_f32, p.border_subtle))
-                            .corner_radius(CornerRadius::same(9))
-                            .inner_margin(Margin::same(11))
-                            .show(ui, |ui| {
-                                if render_generator_controls(ui, &mut self.generator_opts) {
-                                    form.password = generate_password(&self.generator_opts);
-                                    form.show_password = true;
-                                }
-                            });
-                    }
+            form_label(ui, "Notes", p);
+            ui.add_sized(
+                [field_w, 72.0],
+                TextEdit::multiline(&mut form.notes)
+                    .hint_text("Recovery codes, security questions, PINs…")
+                    .desired_rows(3)
+                    .desired_width((field_w - 26.0).max(120.0))
+                    .margin(Margin::symmetric(12, 9)),
+            );
+            ui.add_space(8.0);
+            ui.checkbox(
+                &mut form.favorite,
+                RichText::new("Add to favorites").color(p.text_secondary),
+            );
 
-                    ui.add_space(10.0);
+            if let Some(err) = &form.error {
+                ui.add_space(8.0);
+                alert(ui, p, Tone::Danger, err);
+            }
 
-                    form_label(ui, "URL", p);
-                    ui.add(
-                        TextEdit::singleline(&mut form.url)
-                            .hint_text("https://example.com")
-                            .desired_width(field_w)
-                            .margin(Margin::symmetric(10, 8)),
-                    );
-                    ui.add_space(10.0);
-
-                    form_label(ui, "Notes", p);
-                    ui.add(
-                        TextEdit::multiline(&mut form.notes)
-                            .hint_text("Recovery codes, server ports, or notes...")
-                            .desired_rows(3)
-                            .desired_width(field_w)
-                            .margin(Margin::symmetric(10, 8)),
-                    );
-                    ui.add_space(10.0);
-
-                    ui.checkbox(&mut form.favorite, "Pin to Favorites");
-
-                    if let Some(err) = &form.error {
-                        ui.add_space(8.0);
-                        ui.label(RichText::new(err).size(12.5).color(p.danger));
-                    }
-
-                    ui.add_space(16.0);
-                    ui.horizontal(|ui| {
-                        let save_btn = Button::new(
-                            RichText::new("Save Entry")
-                                .font(FontId::new(13.5, semibold_family()))
-                                .color(p.on_accent),
-                        )
-                        .fill(p.accent)
-                        .stroke(Stroke::NONE)
-                        .corner_radius(CornerRadius::same(8));
-                        if ui
-                            .add_sized([110.0, 35.0], save_btn)
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text("Save (Ctrl+S)")
-                            .clicked()
-                        {
-                            save_form = true;
-                        }
-                        if ui
-                            .add_sized([84.0, 35.0], Button::new("Cancel"))
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            cancel_form = true;
-                        }
-                    });
-                });
+            modal_footer(ui, |ui| {
+                if Btn::primary(if is_edit { "Save changes" } else { "Save item" })
+                    .icon(Icon::Check)
+                    .tooltip("Save (Ctrl+S)")
+                    .show(ui, p)
+                    .clicked()
+                {
+                    save_form = true;
+                }
+                if Btn::secondary("Cancel").show(ui, p).clicked() {
+                    cancel_form = true;
+                }
             });
+        });
 
-        if !open || cancel_form {
+        if closed || cancel_form {
             self.close_editor();
         } else if save_form {
             self.commit_entry_form();
@@ -740,69 +232,85 @@ impl PasswordManagerApp {
         if !self.show_generator_modal {
             return;
         }
-
-        let mut open = self.show_generator_modal;
         let mut copy_pwd: Option<String> = None;
-        let modal_w = (ctx.screen_rect().width() - 32.0).clamp(300.0, 410.0);
+        let copied = self.is_recently_copied("gen_modal");
 
-        egui::Window::new("Password Generator")
-            .order(egui::Order::Foreground)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .fixed_size(Vec2::new(modal_w, 300.0))
-            .show(ctx, |ui| {
-                Frame::new()
-                    .fill(p.bg_input)
-                    .stroke(Stroke::new(1.0_f32, p.border_subtle))
-                    .corner_radius(CornerRadius::same(9))
-                    .inner_margin(Margin::symmetric(14, 12))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.add(
-                            egui::Label::new(colorized_password_job(&self.generated_preview, p))
-                                .wrap(),
+        let spec = ModalSpec::new("generator_modal", "Password generator", Icon::Key, 460.0)
+            .subtitle("Cryptographically secure random passwords");
+        let preview = &mut self.generated_preview;
+        let opts = &mut self.generator_opts;
+        let (closed, _) = show_modal(ctx, p, &spec, |ui| {
+            Frame::new()
+                .fill(p.bg_input)
+                .stroke(Stroke::new(1.0_f32, p.border_strong))
+                .corner_radius(CornerRadius::same(RADIUS_LG))
+                .inner_margin(Margin::symmetric(16, 14))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let text_w = (ui.available_width() - 72.0).max(120.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(text_w, 24.0),
+                            Layout::top_down(Align::LEFT),
+                            |ui| {
+                                ui.add(
+                                    egui::Label::new(colorized_password_job(preview, p, 17.0))
+                                        .wrap(),
+                                );
+                            },
                         );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            let (ic, tint, bg) = if copied {
+                                (Icon::Check, p.success, p.success_soft)
+                            } else {
+                                (Icon::Copy, p.text_secondary, p.bg_hover)
+                            };
+                            if icon_button(ui, ic, "Copy", 32.0, tint, bg).clicked() {
+                                copy_pwd = Some(preview.clone());
+                            }
+                            if icon_button(
+                                ui,
+                                Icon::Refresh,
+                                "Regenerate",
+                                32.0,
+                                p.text_secondary,
+                                p.bg_hover,
+                            )
+                            .clicked()
+                            {
+                                *preview = generate_password(opts);
+                            }
+                        });
                     });
-
-                ui.add_space(10.0);
-                render_segmented_strength(ui, &self.generated_preview, p);
-                ui.add_space(14.0);
-
-                ui.horizontal(|ui| {
-                    let copy_btn = Button::new(
-                        RichText::new("Copy Password")
-                            .font(FontId::new(13.0, semibold_family()))
-                            .color(p.on_accent),
-                    )
-                    .fill(p.accent)
-                    .stroke(Stroke::NONE)
-                    .corner_radius(CornerRadius::same(7));
-                    if ui
-                        .add_sized([138.0, 34.0], copy_btn)
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        copy_pwd = Some(self.generated_preview.clone());
-                    }
-                    if ui
-                        .add_sized([108.0, 34.0], Button::new("Regenerate"))
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        self.generated_preview = generate_password(&self.generator_opts);
-                    }
                 });
-
-                subtle_divider(ui, p);
-
-                if render_generator_controls(ui, &mut self.generator_opts) {
-                    self.generated_preview = generate_password(&self.generator_opts);
+            ui.add_space(8.0);
+            render_segmented_strength(ui, preview, p);
+            subtle_divider(ui, p);
+            if render_generator_controls(ui, opts, p) {
+                *preview = generate_password(opts);
+            }
+            modal_footer(ui, |ui| {
+                if Btn::primary(if copied { "Copied" } else { "Copy password" })
+                    .icon(if copied { Icon::Check } else { Icon::Copy })
+                    .show(ui, p)
+                    .clicked()
+                {
+                    copy_pwd = Some(preview.clone());
+                }
+                if Btn::secondary("Regenerate")
+                    .icon(Icon::Refresh)
+                    .show(ui, p)
+                    .clicked()
+                {
+                    *preview = generate_password(opts);
                 }
             });
+        });
 
-        self.show_generator_modal = open;
+        if closed {
+            self.show_generator_modal = false;
+        }
         if let Some(pwd) = copy_pwd {
             self.copy_to_clipboard(&pwd, "Password", true, Some("gen_modal".to_owned()));
         }
@@ -813,7 +321,6 @@ impl PasswordManagerApp {
             return;
         }
 
-        let mut open = self.show_settings_modal;
         let busy_rekey = self.pending_rekey.is_some();
         let current_timeout = self
             .session
@@ -828,6 +335,7 @@ impl PasswordManagerApp {
         let mut new_theme = self.theme_mode;
         let current_browser = self.preferred_browser();
         let browser_options = self.installed_browsers.clone();
+        let vault_path_str = self.vault_path.display().to_string();
         let mut picked_browser: Option<BrowserChoice> = None;
         let mut trigger_save_custom_browser = false;
         let mut trigger_clear_clipboard = false;
@@ -839,321 +347,384 @@ impl PasswordManagerApp {
         let mut trigger_switch_vault = false;
         let mut trigger_change_pw = false;
 
-        let modal_w = (ctx.screen_rect().width() - 32.0).clamp(320.0, 450.0);
-        let modal_h = (ctx.screen_rect().height() - 56.0).clamp(360.0, 540.0);
+        let spec = ModalSpec::new("settings_modal", "Settings", Icon::Sliders, 580.0)
+            .subtitle("Security, appearance and vault storage");
+        let custom_browser_input = &mut self.custom_browser_input;
+        let change_pw_form = &mut self.change_pw_form;
+        let logo_tex = self.logo_tex.as_ref();
 
-        egui::Window::new("Settings")
-            .order(egui::Order::Foreground)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .fixed_size(Vec2::new(modal_w, modal_h))
-            .show(ctx, |ui| {
-                ScrollArea::vertical().show(ui, |ui| {
-                    section_heading(ui, "Appearance", p);
+        let (closed, _) = show_modal(ctx, p, &spec, |ui| {
+            // ---- Security --------------------------------------------------
+            section_title(ui, p, Icon::ShieldCheck, "Security");
+            card(p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                settings_row(
+                    ui,
+                    p,
+                    "Auto-lock",
+                    "Lock the vault after a period of inactivity.",
+                    130.0,
+                    |ui| {
+                        let timeout_label = |m: u32| -> &'static str {
+                            match m {
+                                0 => "Never",
+                                1 => "1 minute",
+                                5 => "5 minutes",
+                                10 => "10 minutes",
+                                15 => "15 minutes",
+                                30 => "30 minutes",
+                                _ => "Custom",
+                            }
+                        };
+                        ComboBox::from_id_salt("auto_lock_combo")
+                            .selected_text(timeout_label(new_timeout))
+                            .width(130.0)
+                            .show_ui(ui, |ui| {
+                                for &opt in &[1u32, 5, 10, 15, 30, 0] {
+                                    ui.selectable_value(&mut new_timeout, opt, timeout_label(opt));
+                                }
+                            });
+                    },
+                );
+                subtle_divider(ui, p);
+                settings_row(
+                    ui,
+                    p,
+                    "Clear copied passwords",
+                    "Wipe secrets from the clipboard automatically.",
+                    130.0,
+                    |ui| {
+                        let clip_label = |s: u32| -> &'static str {
+                            match s {
+                                0 => "Never",
+                                15 => "After 15 sec",
+                                30 => "After 30 sec",
+                                60 => "After 60 sec",
+                                _ => "Custom",
+                            }
+                        };
+                        ComboBox::from_id_salt("clipboard_clear_combo")
+                            .selected_text(clip_label(new_clip_clear))
+                            .width(130.0)
+                            .show_ui(ui, |ui| {
+                                for &opt in &[15u32, 30, 60, 0] {
+                                    ui.selectable_value(&mut new_clip_clear, opt, clip_label(opt));
+                                }
+                            });
+                    },
+                );
+                subtle_divider(ui, p);
+                settings_row(
+                    ui,
+                    p,
+                    "Clipboard",
+                    "Remove anything MyPassKey copied right now.",
+                    130.0,
+                    |ui| {
+                        if Btn::secondary("Clear now")
+                            .icon(Icon::Clipboard)
+                            .small()
+                            .show(ui, p)
+                            .clicked()
+                        {
+                            trigger_clear_clipboard = true;
+                        }
+                    },
+                );
+            });
+
+            // ---- Master password ------------------------------------------
+            ui.add_space(18.0);
+            section_title(ui, p, Icon::Lock, "Master password");
+            card(p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let w = ui.available_width();
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Changing it re-encrypts the whole vault with a freshly derived key.",
+                        )
+                        .size(12.0)
+                        .color(p.text_muted),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(8.0);
+                let mut reveal = change_pw_form.show_passwords;
+                password_input(
+                    ui,
+                    p,
+                    PasswordInput {
+                        text: &mut change_pw_form.current,
+                        reveal: &mut reveal,
+                        hint: "Current master password",
+                        id: Id::new("settings_current_pw"),
+                        width: w,
+                        enabled: !busy_rekey,
+                        leading_icon: Some(Icon::Lock),
+                    },
+                );
+                ui.add_space(6.0);
+                password_input(
+                    ui,
+                    p,
+                    PasswordInput {
+                        text: &mut change_pw_form.new_pass,
+                        reveal: &mut reveal,
+                        hint: "New master password",
+                        id: Id::new("settings_new_pw"),
+                        width: w,
+                        enabled: !busy_rekey,
+                        leading_icon: Some(Icon::Key),
+                    },
+                );
+                if !change_pw_form.new_pass.is_empty() {
+                    ui.add_space(4.0);
+                    render_segmented_strength(ui, &change_pw_form.new_pass, p);
+                }
+                ui.add_space(6.0);
+                password_input(
+                    ui,
+                    p,
+                    PasswordInput {
+                        text: &mut change_pw_form.confirm,
+                        reveal: &mut reveal,
+                        hint: "Confirm new master password",
+                        id: Id::new("settings_confirm_pw"),
+                        width: w,
+                        enabled: !busy_rekey,
+                        leading_icon: Some(Icon::Key),
+                    },
+                );
+                change_pw_form.show_passwords = reveal;
+
+                if let Some(err) = &change_pw_form.error {
+                    ui.add_space(8.0);
+                    alert(ui, p, Tone::Danger, err);
+                }
+                ui.add_space(10.0);
+                if busy_rekey {
                     ui.horizontal(|ui| {
-                        ui.selectable_value(&mut new_theme, ThemeMode::Dark, "Dark");
-                        ui.selectable_value(&mut new_theme, ThemeMode::Light, "Light");
+                        ui.spinner();
+                        ui.label(
+                            RichText::new("Re-encrypting vault…")
+                                .font(FontId::new(13.0, semibold_family()))
+                                .color(p.accent_text),
+                        );
                     });
+                } else if Btn::primary("Update master password")
+                    .icon(Icon::ShieldCheck)
+                    .show(ui, p)
+                    .clicked()
+                {
+                    trigger_change_pw = true;
+                }
+            });
 
-                    subtle_divider(ui, p);
-
-                    section_heading(ui, "Browser for Opening URLs", p);
-                    ui.label(
-                        RichText::new("Double-clicking any URL cell opens it in this browser.")
-                            .size(12.0)
-                            .color(p.text_muted),
+            // ---- Appearance & browser -------------------------------------
+            ui.add_space(18.0);
+            section_title(ui, p, Icon::Sun, "Appearance & links");
+            card(p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                settings_row(ui, p, "Theme", "Dark or light interface.", 180.0, |ui| {
+                    segmented(
+                        ui,
+                        p,
+                        &mut new_theme,
+                        &[(ThemeMode::Dark, "Dark"), (ThemeMode::Light, "Light")],
+                        180.0,
                     );
-                    ui.add_space(6.0);
-                    let w = ui.available_width();
-                    ComboBox::from_id_salt("settings_browser_combo")
-                        .selected_text(current_browser.label())
-                        .width(w)
-                        .show_ui(ui, |ui| {
-                            for b in &browser_options {
+                });
+                subtle_divider(ui, p);
+                settings_row(
+                    ui,
+                    p,
+                    "Open websites with",
+                    "Used when you open an item's website.",
+                    180.0,
+                    |ui| {
+                        ComboBox::from_id_salt("settings_browser_combo")
+                            .selected_text(current_browser.short_label())
+                            .width(180.0)
+                            .show_ui(ui, |ui| {
+                                for b in &browser_options {
+                                    if ui
+                                        .selectable_label(current_browser == *b, b.label())
+                                        .clicked()
+                                    {
+                                        picked_browser = Some(b.clone());
+                                    }
+                                }
+                                let is_custom = matches!(current_browser, BrowserChoice::Custom(_));
                                 if ui
-                                    .selectable_label(current_browser == *b, b.label())
+                                    .selectable_label(is_custom, "Custom executable…")
                                     .clicked()
                                 {
-                                    picked_browser = Some(b.clone());
+                                    picked_browser =
+                                        Some(BrowserChoice::Custom(custom_browser_input.clone()));
                                 }
-                            }
-                            let is_custom = matches!(current_browser, BrowserChoice::Custom(_));
-                            if ui
-                                .selectable_label(is_custom, "Custom executable...")
-                                .clicked()
-                            {
-                                picked_browser =
-                                    Some(BrowserChoice::Custom(self.custom_browser_input.clone()));
-                            }
-                        });
-
-                    if matches!(current_browser, BrowserChoice::Custom(_)) {
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                TextEdit::singleline(&mut self.custom_browser_input)
-                                    .hint_text(r"C:\Path\To\browser.exe")
-                                    .desired_width((w - 64.0).max(140.0))
-                                    .margin(Margin::symmetric(8, 6)),
-                            );
-                            if ui.button("Apply").clicked() {
-                                trigger_save_custom_browser = true;
-                            }
-                        });
-                    }
-
-                    subtle_divider(ui, p);
-
-                    section_heading(ui, "Security", p);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("Auto-lock after inactivity")
-                                .size(13.0)
-                                .color(p.text_secondary),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let timeout_label = |m: u32| -> &'static str {
-                                match m {
-                                    0 => "Never",
-                                    1 => "1 min",
-                                    5 => "5 min",
-                                    10 => "10 min",
-                                    15 => "15 min",
-                                    30 => "30 min",
-                                    _ => "Custom",
-                                }
-                            };
-                            ComboBox::from_id_salt("auto_lock_combo")
-                                .selected_text(timeout_label(new_timeout))
-                                .width(110.0)
-                                .show_ui(ui, |ui| {
-                                    for &opt in &[1u32, 5, 10, 15, 30, 0] {
-                                        ui.selectable_value(
-                                            &mut new_timeout,
-                                            opt,
-                                            timeout_label(opt),
-                                        );
-                                    }
-                                });
-                        });
-                    });
-
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("Auto-clear copied passwords")
-                                .size(13.0)
-                                .color(p.text_secondary),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let clip_label = |s: u32| -> &'static str {
-                                match s {
-                                    0 => "Off",
-                                    15 => "15 sec",
-                                    30 => "30 sec",
-                                    60 => "60 sec",
-                                    _ => "Custom",
-                                }
-                            };
-                            ComboBox::from_id_salt("clipboard_clear_combo")
-                                .selected_text(clip_label(new_clip_clear))
-                                .width(110.0)
-                                .show_ui(ui, |ui| {
-                                    for &opt in &[15u32, 30, 60, 0] {
-                                        ui.selectable_value(
-                                            &mut new_clip_clear,
-                                            opt,
-                                            clip_label(opt),
-                                        );
-                                    }
-                                });
-                        });
-                    });
-
+                            });
+                    },
+                );
+                if matches!(current_browser, BrowserChoice::Custom(_)) {
                     ui.add_space(8.0);
-                    if ui.button("Clear Clipboard Now").clicked() {
-                        trigger_clear_clipboard = true;
-                    }
+                    ui.horizontal(|ui| {
+                        let w = (ui.available_width() - 80.0).max(140.0);
+                        text_input(ui, custom_browser_input, r"C:\Path\To\browser.exe", w);
+                        if Btn::secondary("Apply").show(ui, p).clicked() {
+                            trigger_save_custom_browser = true;
+                        }
+                    });
+                }
+            });
 
-                    subtle_divider(ui, p);
-
-                    section_heading(ui, "Change Master Password", p);
-                    ui.add_enabled(
-                        !busy_rekey,
-                        TextEdit::singleline(&mut self.change_pw_form.current)
-                            .password(!self.change_pw_form.show_passwords)
-                            .hint_text("Current master password")
-                            .desired_width(w)
-                            .margin(Margin::symmetric(10, 7)),
+            // ---- Vault & backups ------------------------------------------
+            ui.add_space(18.0);
+            section_title(ui, p, Icon::Folder, "Vault & backups");
+            card(p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (tile, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
+                    paint_icon_tile(
+                        ui.painter(),
+                        tile,
+                        Icon::ShieldCheck,
+                        p.success,
+                        p.success_soft,
                     );
-                    ui.add_space(6.0);
-                    ui.add_enabled(
-                        !busy_rekey,
-                        TextEdit::singleline(&mut self.change_pw_form.new_pass)
-                            .password(!self.change_pw_form.show_passwords)
-                            .hint_text("New master password")
-                            .desired_width(w)
-                            .margin(Margin::symmetric(10, 7)),
-                    );
-                    if !self.change_pw_form.new_pass.is_empty() {
-                        ui.add_space(5.0);
-                        render_segmented_strength(ui, &self.change_pw_form.new_pass, p);
-                    }
-                    ui.add_space(6.0);
-                    ui.add_enabled(
-                        !busy_rekey,
-                        TextEdit::singleline(&mut self.change_pw_form.confirm)
-                            .password(!self.change_pw_form.show_passwords)
-                            .hint_text("Confirm new password")
-                            .desired_width(w)
-                            .margin(Margin::symmetric(10, 7)),
-                    );
-                    ui.add_space(6.0);
-                    ui.checkbox(&mut self.change_pw_form.show_passwords, "Show passwords");
-
-                    if let Some(err) = &self.change_pw_form.error {
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(err).size(12.0).color(p.danger));
-                    }
-
-                    ui.add_space(8.0);
-                    if busy_rekey {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(
-                                RichText::new("Re-encrypting vault...")
-                                    .size(13.0)
-                                    .color(p.accent),
-                            );
-                        });
-                    } else {
-                        let update_btn = Button::new(
-                            RichText::new("Update Master Password")
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(
+                            RichText::new("Encrypted at rest")
                                 .font(FontId::new(13.0, semibold_family()))
-                                .color(p.on_accent),
-                        )
-                        .fill(p.accent)
-                        .stroke(Stroke::NONE)
-                        .corner_radius(CornerRadius::same(7));
-                        if ui
-                            .add(update_btn)
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            trigger_change_pw = true;
-                        }
-                    }
-
-                    subtle_divider(ui, p);
-
-                    section_heading(ui, "Vault Storage & Backup", p);
-                    ui.label(
-                        RichText::new("Encrypted with App-Bound Argon2id + AES-256-GCM (v2)")
-                            .size(12.0)
-                            .color(p.text_muted),
-                    );
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new(self.vault_path.display().to_string())
-                                .size(11.5)
-                                .monospace()
-                                .color(p.text_secondary),
+                                .color(p.text_primary),
                         );
-                        if ui.small_button("Copy Path").clicked() {
-                            trigger_copy_path = true;
-                        }
+                        ui.label(
+                            RichText::new("App-bound Argon2id key derivation  ·  AES-256-GCM (v2)")
+                                .size(12.0)
+                                .color(p.text_muted),
+                        );
                     });
-                    ui.add_space(8.0);
-                    ui.horizontal_wrapped(|ui| {
-                        let exp_btn = Button::new(
-                            RichText::new("Export Data...")
-                                .font(FontId::new(12.5, semibold_family()))
-                                .color(p.on_accent),
-                        )
-                        .fill(p.accent)
-                        .stroke(Stroke::NONE)
-                        .corner_radius(CornerRadius::same(7));
-                        if ui
-                            .add(exp_btn)
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text(
-                                "Export encrypted .rvbackup (readable only by RustVault + Master Password)",
+                });
+                ui.add_space(10.0);
+                Frame::new()
+                    .fill(p.bg_input)
+                    .stroke(Stroke::new(1.0_f32, p.border_subtle))
+                    .corner_radius(CornerRadius::same(RADIUS_MD))
+                    .inner_margin(Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            let w = (ui.available_width() - 34.0).max(80.0);
+                            ui.add_sized(
+                                [w, 22.0],
+                                egui::Label::new(
+                                    RichText::new(&vault_path_str)
+                                        .size(11.5)
+                                        .monospace()
+                                        .color(p.text_secondary),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(&vault_path_str);
+                            if icon_button(
+                                ui,
+                                Icon::Copy,
+                                "Copy path",
+                                26.0,
+                                p.text_muted,
+                                p.bg_hover,
                             )
                             .clicked()
-                        {
-                            trigger_export_data = true;
-                        }
-                        if ui
-                            .button("Import / Restore...")
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text(
-                                "Restore or merge an encrypted .rvbackup / .rvault (requires Master Password)",
-                            )
-                            .clicked()
-                        {
-                            trigger_import_data = true;
-                        }
+                            {
+                                trigger_copy_path = true;
+                            }
+                        });
                     });
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        if ui
-                            .button("Save Vault As...")
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text("Save your active vault to a new folder or filename")
-                            .clicked()
-                        {
-                            trigger_save_as = true;
-                        }
-                        if ui
-                            .button("Switch Vault...")
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text("Lock and open or create another vault file")
-                            .clicked()
-                        {
-                            trigger_switch_vault = true;
-                        }
-                    });
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                    if Btn::secondary("Export backup")
+                        .icon(Icon::Export)
+                        .small()
+                        .tooltip("Encrypted .mpkbackup — restorable only with your master password")
+                        .show(ui, p)
+                        .clicked()
+                    {
+                        trigger_export_data = true;
+                    }
+                    if Btn::secondary("Import / restore")
+                        .icon(Icon::Import)
+                        .small()
+                        .tooltip("Merge or restore an encrypted .mpkbackup / .mpk")
+                        .show(ui, p)
+                        .clicked()
+                    {
+                        trigger_import_data = true;
+                    }
+                    if Btn::secondary("Save vault as…")
+                        .small()
+                        .tooltip("Save the active vault to a new location")
+                        .show(ui, p)
+                        .clicked()
+                    {
+                        trigger_save_as = true;
+                    }
+                    if Btn::secondary("Switch vault…")
+                        .small()
+                        .enabled(!busy_rekey)
+                        .tooltip("Lock and open another vault file")
+                        .show(ui, p)
+                        .clicked()
+                    {
+                        trigger_switch_vault = true;
+                    }
+                });
+            });
 
-                    subtle_divider(ui, p);
-                    section_heading(ui, "ABOUT", p);
-                    ui.add_space(4.0);
+            // ---- About ----------------------------------------------------
+            ui.add_space(18.0);
+            ui.horizontal(|ui| {
+                draw_app_logo(ui, logo_tex, 34.0, p);
+                ui.add_space(4.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
                     ui.label(
-                        RichText::new(format!("RustVault v{}", env!("CARGO_PKG_VERSION")))
-                            .font(FontId::new(13.0, semibold_family()))
+                        RichText::new(format!("MyPassKey {}", env!("CARGO_PKG_VERSION")))
+                            .font(FontId::new(13.0, bold_family()))
                             .color(p.text_primary),
                     );
-                    ui.add_space(2.0);
-                    ui.horizontal_wrapped(|ui| {
+                    ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         ui.label(
                             RichText::new(APP_COPYRIGHT_NOTICE)
-                                .size(12.0)
-                                .color(p.text_secondary),
+                                .size(11.5)
+                                .color(p.text_muted),
                         );
-                        ui.label(RichText::new("·").size(12.0).color(p.text_muted));
-                        let site_resp = ui
+                        ui.label(RichText::new("·").size(11.5).color(p.text_muted));
+                        if ui
                             .add(
                                 egui::Label::new(
                                     RichText::new(APP_WEBSITE_DISPLAY)
-                                        .size(12.0)
-                                        .color(p.accent),
+                                        .size(11.5)
+                                        .color(p.accent_text),
                                 )
                                 .sense(Sense::click()),
                             )
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text(APP_WEBSITE_URL);
-                        if site_resp.clicked() {
+                            .on_hover_text(APP_WEBSITE_URL)
+                            .clicked()
+                        {
                             trigger_open_website = true;
                         }
                     });
                 });
             });
+        });
 
-        self.show_settings_modal = open;
-        if !open && !busy_rekey {
+        if closed && !busy_rekey {
+            self.show_settings_modal = false;
             self.change_pw_form.clear_secure();
         }
 
@@ -1193,8 +764,7 @@ impl PasswordManagerApp {
             self.clear_clipboard(true);
         }
         if trigger_copy_path {
-            let path_str = self.vault_path.display().to_string();
-            self.copy_to_clipboard(&path_str, "Vault path", false, None);
+            self.copy_to_clipboard(&vault_path_str, "Vault path", false, None);
         }
         if trigger_save_as {
             self.save_vault_as_dialog();
@@ -1222,153 +792,96 @@ impl PasswordManagerApp {
             return;
         }
         let busy = self.pending_export.is_some();
-        let mut open = true;
         let mut cancel_clicked = false;
         let mut submit_clicked = false;
         let mut change_dest_clicked = false;
 
-        let modal_w = (ctx.screen_rect().width() - 32.0).clamp(320.0, 440.0);
+        let spec = ModalSpec::new(
+            "export_modal",
+            "Export encrypted backup",
+            Icon::Export,
+            480.0,
+        )
+        .subtitle("Creates a portable .mpkbackup file")
+        .closable(!busy);
+        let export_modal = &mut self.export_modal;
+        let (closed, _) = show_modal(ctx, p, &spec, |ui| {
+            let Some(modal) = export_modal else {
+                return;
+            };
+            alert(
+                ui,
+                p,
+                Tone::Accent,
+                "The backup stays encrypted. It can only be restored inside MyPassKey \
+                 with your master password.",
+            );
+            ui.add_space(12.0);
 
-        egui::Window::new("Export Encrypted Data")
-            .order(egui::Order::Foreground)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .fixed_size(Vec2::new(modal_w, 265.0))
-            .show(ctx, |ui| {
-                let Some(modal) = &mut self.export_modal else {
-                    return;
-                };
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(
-                            "Your data will be saved as an encrypted .rvbackup file that can only be read and restored inside RustVault with your Master / Admin password.",
-                        )
-                        .size(12.5)
-                        .color(p.text_secondary),
-                    )
-                    .wrap(),
-                );
-                ui.add_space(12.0);
+            form_label(ui, "Save to", p);
+            let fname = modal
+                .dest_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("export.mpkbackup")
+                .to_owned();
+            let full = modal.dest_path.display().to_string();
+            if file_chip(ui, p, &fname, &full, "Change", !busy) {
+                change_dest_clicked = true;
+            }
+            ui.add_space(12.0);
 
-                form_label(ui, "Export file", p);
-                let fname = modal
-                    .dest_path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("export.rvbackup")
-                    .to_owned();
-                let full_dest = modal.dest_path.display().to_string();
-                Frame::new()
-                    .fill(p.bg_elevated)
-                    .stroke(Stroke::new(1.0_f32, p.border_subtle))
-                    .corner_radius(CornerRadius::same(7))
-                    .inner_margin(Margin::symmetric(10, 7))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&fname).size(12.5).color(p.text_primary),
-                                )
-                                .truncate(),
-                            )
-                            .on_hover_text(&full_dest);
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.add_enabled(!busy, Button::new("Change...")).clicked() {
-                                    change_dest_clicked = true;
-                                }
-                            });
-                        });
-                    });
+            form_label(ui, "Master password", p);
+            let w = ui.available_width();
+            let resp = password_input(
+                ui,
+                p,
+                PasswordInput {
+                    text: &mut modal.admin_password,
+                    reveal: &mut modal.show_password,
+                    hint: "Confirm with your master password",
+                    id: Id::new("export_admin_pw"),
+                    width: w,
+                    enabled: !busy,
+                    leading_icon: Some(Icon::Lock),
+                },
+            );
+            if modal.needs_focus && !busy {
+                resp.request_focus();
+                modal.needs_focus = false;
+            }
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                submit_clicked = true;
+            }
 
-                ui.add_space(12.0);
-                form_label(ui, "Master / Admin Password", p);
-                let avail_w = ui.available_width();
-                ui.horizontal(|ui| {
-                    let resp = ui.add_enabled(
-                        !busy,
-                        TextEdit::singleline(&mut modal.admin_password)
-                            .id(Id::new("export_admin_pw"))
-                            .password(!modal.show_password)
-                            .hint_text("Enter Master / Admin password")
-                            .desired_width((avail_w - 42.0).max(150.0))
-                            .margin(Margin::symmetric(10, 8)),
-                    );
-                    if modal.needs_focus && !busy {
-                        resp.request_focus();
-                        modal.needs_focus = false;
-                    }
-                    if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            if let Some(err) = &modal.error {
+                ui.add_space(8.0);
+                alert(ui, p, Tone::Danger, err);
+            }
+
+            if busy {
+                ui.add_space(14.0);
+                busy_row(ui, p, "Encrypting backup…");
+            } else {
+                modal_footer(ui, |ui| {
+                    if Btn::primary("Export backup")
+                        .icon(Icon::Export)
+                        .show(ui, p)
+                        .clicked()
+                    {
                         submit_clicked = true;
                     }
-                    let eye = if modal.show_password {
-                        Icon::EyeOff
-                    } else {
-                        Icon::Eye
-                    };
-                    if icon_button(
-                        ui,
-                        eye,
-                        "Show/Hide password",
-                        32.0,
-                        p.text_muted,
-                        p.bg_hover,
-                    )
-                    .clicked()
-                    {
-                        modal.show_password = !modal.show_password;
+                    if Btn::secondary("Cancel").show(ui, p).clicked() {
+                        cancel_clicked = true;
                     }
                 });
-
-                if let Some(err) = &modal.error {
-                    ui.add_space(8.0);
-                    ui.label(RichText::new(err).size(12.0).color(p.danger));
-                }
-
-                ui.add_space(16.0);
-                if busy {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(
-                            RichText::new("Encrypting backup...")
-                                .font(FontId::new(13.0, semibold_family()))
-                                .color(p.accent),
-                        );
-                    });
-                } else {
-                    ui.horizontal(|ui| {
-                        let btn = Button::new(
-                            RichText::new("Export Encrypted Backup")
-                                .font(FontId::new(13.0, semibold_family()))
-                                .color(p.on_accent),
-                        )
-                        .fill(p.accent)
-                        .stroke(Stroke::NONE)
-                        .corner_radius(CornerRadius::same(7));
-                        if ui
-                            .add_sized([184.0, 34.0], btn)
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            submit_clicked = true;
-                        }
-                        if ui
-                            .add_sized([80.0, 34.0], Button::new("Cancel"))
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            cancel_clicked = true;
-                        }
-                    });
-                }
-            });
+            }
+        });
 
         if change_dest_clicked && !busy {
             let mut dlg = rfd::FileDialog::new()
                 .set_title("Choose Destination for Encrypted Export")
-                .add_filter("RustVault Encrypted Backup", &["rvbackup"]);
+                .add_filter("MyPassKey Encrypted Backup", &["mpkbackup"]);
             if let Some(modal) = &self.export_modal {
                 if let Some(parent) = modal.dest_path.parent() {
                     if parent.exists() {
@@ -1383,7 +896,7 @@ impl PasswordManagerApp {
             }
         }
 
-        if (!open || cancel_clicked) && !busy {
+        if (closed || cancel_clicked) && !busy {
             self.close_export_modal();
         } else if submit_clicked && !busy {
             self.submit_export();
@@ -1395,195 +908,118 @@ impl PasswordManagerApp {
             return;
         }
         let busy = self.pending_import.is_some();
-        let mut open = true;
         let mut cancel_clicked = false;
         let mut submit_clicked = false;
         let mut browse_clicked = false;
 
-        let modal_w = (ctx.screen_rect().width() - 32.0).clamp(320.0, 450.0);
+        let spec = ModalSpec::new("import_modal", "Import or restore", Icon::Import, 500.0)
+            .subtitle("Decrypts an encrypted .mpkbackup or .mpk file")
+            .closable(!busy);
+        let import_modal = &mut self.import_modal;
+        let (closed, _) = show_modal(ctx, p, &spec, |ui| {
+            let Some(modal) = import_modal else {
+                return;
+            };
 
-        egui::Window::new("Import / Restore Encrypted Data")
-            .order(egui::Order::Foreground)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .fixed_size(Vec2::new(modal_w, 330.0))
-            .show(ctx, |ui| {
-                let Some(modal) = &mut self.import_modal else {
-                    return;
-                };
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(
-                            "Enter the Master / Admin password that protects this backup file. Restoration is blocked without the valid password.",
-                        )
-                        .size(12.5)
-                        .color(p.text_secondary),
-                    )
-                    .wrap(),
+            form_label(ui, "Backup file", p);
+            let fname = modal
+                .src_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("backup.mpkbackup")
+                .to_owned();
+            let full = modal.src_path.display().to_string();
+            if file_chip(ui, p, &fname, &full, "Browse", !busy) {
+                browse_clicked = true;
+            }
+            ui.add_space(12.0);
+
+            form_label(ui, "Restore mode", p);
+            let w = ui.available_width();
+            ui.add_enabled_ui(!busy, |ui| {
+                segmented(
+                    ui,
+                    p,
+                    &mut modal.mode,
+                    &[
+                        (ImportMode::Merge, "Merge into vault"),
+                        (ImportMode::Replace, "Replace vault"),
+                    ],
+                    w,
                 );
-                ui.add_space(12.0);
-
-                form_label(ui, "Backup file", p);
-                let fname = modal
-                    .src_path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("backup.rvbackup")
-                    .to_owned();
-                let full_src = modal.src_path.display().to_string();
-                Frame::new()
-                    .fill(p.bg_elevated)
-                    .stroke(Stroke::new(1.0_f32, p.border_subtle))
-                    .corner_radius(CornerRadius::same(7))
-                    .inner_margin(Margin::symmetric(10, 7))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&fname).size(12.5).color(p.text_primary),
-                                )
-                                .truncate(),
-                            )
-                            .on_hover_text(&full_src);
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.add_enabled(!busy, Button::new("Browse...")).clicked() {
-                                    browse_clicked = true;
-                                }
-                            });
-                        });
-                    });
-
-                ui.add_space(12.0);
-                form_label(ui, "Restore mode", p);
-                ui.horizontal(|ui| {
-                    ui.add_enabled_ui(!busy, |ui| {
-                        ui.radio_value(
-                            &mut modal.mode,
-                            ImportMode::Merge,
-                            "Merge with current records",
-                        );
-                        ui.radio_value(
-                            &mut modal.mode,
-                            ImportMode::Replace,
-                            "Replace entire vault",
-                        );
-                    });
-                });
-                if modal.mode == ImportMode::Replace {
-                    ui.add_space(4.0);
+            });
+            ui.add_space(6.0);
+            match modal.mode {
+                ImportMode::Merge => {
                     ui.label(
                         RichText::new(
-                            "Warning: Replace mode overwrites all current records and categories.",
+                            "Adds new items and categories. Exact duplicates are skipped.",
                         )
-                        .size(11.5)
-                        .color(p.warning),
+                        .size(12.0)
+                        .color(p.text_muted),
                     );
                 }
+                ImportMode::Replace => alert(
+                    ui,
+                    p,
+                    Tone::Danger,
+                    "Replace overwrites every current item and category with the backup's contents.",
+                ),
+            }
+            ui.add_space(12.0);
 
-                ui.add_space(12.0);
-                form_label(ui, "Master / Admin Password *", p);
-                let avail_w = ui.available_width();
-                ui.horizontal(|ui| {
-                    let resp = ui.add_enabled(
-                        !busy,
-                        TextEdit::singleline(&mut modal.admin_password)
-                            .id(Id::new("import_admin_pw"))
-                            .password(!modal.show_password)
-                            .hint_text("Required to decrypt & restore")
-                            .desired_width((avail_w - 42.0).max(150.0))
-                            .margin(Margin::symmetric(10, 8)),
-                    );
-                    if modal.needs_focus && !busy {
-                        resp.request_focus();
-                        modal.needs_focus = false;
-                    }
-                    if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            form_label(ui, "Backup's master password", p);
+            let resp = password_input(
+                ui,
+                p,
+                PasswordInput {
+                    text: &mut modal.admin_password,
+                    reveal: &mut modal.show_password,
+                    hint: "Required to decrypt this file",
+                    id: Id::new("import_admin_pw"),
+                    width: w,
+                    enabled: !busy,
+                    leading_icon: Some(Icon::Lock),
+                },
+            );
+            if modal.needs_focus && !busy {
+                resp.request_focus();
+                modal.needs_focus = false;
+            }
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                submit_clicked = true;
+            }
+
+            if let Some(err) = &modal.error {
+                ui.add_space(8.0);
+                alert(ui, p, Tone::Danger, err);
+            }
+
+            if busy {
+                ui.add_space(14.0);
+                busy_row(ui, p, "Verifying password and decrypting…");
+            } else {
+                let replace = modal.mode == ImportMode::Replace;
+                modal_footer(ui, |ui| {
+                    let btn = if replace {
+                        Btn::danger("Decrypt & replace")
+                    } else {
+                        Btn::primary("Decrypt & merge")
+                    };
+                    if btn.icon(Icon::Import).show(ui, p).clicked() {
                         submit_clicked = true;
                     }
-                    let eye = if modal.show_password {
-                        Icon::EyeOff
-                    } else {
-                        Icon::Eye
-                    };
-                    if icon_button(
-                        ui,
-                        eye,
-                        "Show/Hide password",
-                        32.0,
-                        p.text_muted,
-                        p.bg_hover,
-                    )
-                    .clicked()
-                    {
-                        modal.show_password = !modal.show_password;
+                    if Btn::secondary("Cancel").show(ui, p).clicked() {
+                        cancel_clicked = true;
                     }
                 });
-
-                if let Some(err) = &modal.error {
-                    ui.add_space(8.0);
-                    Frame::new()
-                        .fill(p.danger_soft)
-                        .corner_radius(CornerRadius::same(7))
-                        .inner_margin(Margin::symmetric(10, 7))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.label(RichText::new(err).size(12.0).color(p.danger));
-                        });
-                }
-
-                ui.add_space(16.0);
-                if busy {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(
-                            RichText::new("Verifying password & restoring...")
-                                .font(FontId::new(13.0, semibold_family()))
-                                .color(p.accent),
-                        );
-                    });
-                } else {
-                    ui.horizontal(|ui| {
-                        let lbl = match modal.mode {
-                            ImportMode::Merge => "Decrypt & Merge",
-                            ImportMode::Replace => "Decrypt & Replace",
-                        };
-                        let btn = Button::new(
-                            RichText::new(lbl)
-                                .font(FontId::new(13.0, semibold_family()))
-                                .color(p.on_accent),
-                        )
-                        .fill(if modal.mode == ImportMode::Replace {
-                            p.danger
-                        } else {
-                            p.accent
-                        })
-                        .stroke(Stroke::NONE)
-                        .corner_radius(CornerRadius::same(7));
-                        if ui
-                            .add_sized([156.0, 34.0], btn)
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            submit_clicked = true;
-                        }
-                        if ui
-                            .add_sized([80.0, 34.0], Button::new("Cancel"))
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            cancel_clicked = true;
-                        }
-                    });
-                }
-            });
+            }
+        });
 
         if browse_clicked && !busy {
             let mut dlg = rfd::FileDialog::new()
                 .set_title("Select Encrypted Backup or Vault to Import")
-                .add_filter("RustVault Backups & Vaults", &["rvbackup", "rvault", "enc"])
+                .add_filter("MyPassKey Backups & Vaults", &["mpkbackup", "mpk", "enc"])
                 .add_filter("All Files", &["*"]);
             if let Some(modal) = &self.import_modal {
                 if let Some(parent) = modal.src_path.parent() {
@@ -1600,10 +1036,218 @@ impl PasswordManagerApp {
             }
         }
 
-        if (!open || cancel_clicked) && !busy {
+        if (closed || cancel_clicked) && !busy {
             self.close_import_modal();
         } else if submit_clicked && !busy {
             self.submit_import();
         }
     }
+
+    pub(super) fn render_delete_confirm_modal(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some(pending) = self.pending_delete.clone() else {
+            return;
+        };
+
+        let (window_title, icon, headline, detail, confirm_label) = match &pending {
+            PendingDeleteConfirm::MoveRecordToTrash { title, .. } => (
+                "Move to Recycle Bin",
+                Icon::Trash,
+                format!("Move \"{title}\" to the Recycle Bin?"),
+                "You can restore it from the Recycle Bin for the next 30 days.".to_owned(),
+                "Move to Recycle Bin",
+            ),
+            PendingDeleteConfirm::DeleteRecordForever { title, .. } => (
+                "Delete permanently",
+                Icon::Alert,
+                format!("Permanently delete \"{title}\"?"),
+                "This item will be erased and cannot be recovered.".to_owned(),
+                "Delete forever",
+            ),
+            PendingDeleteConfirm::DeleteCategory {
+                name,
+                affected_records,
+                fallback_category,
+            } => {
+                let detail = match *affected_records {
+                    0 => "This custom category has no items.".to_owned(),
+                    1 => format!("1 item in it will move to \"{fallback_category}\"."),
+                    n => format!("{n} items in it will move to \"{fallback_category}\"."),
+                };
+                (
+                    "Delete category",
+                    Icon::Folder,
+                    format!("Delete the category \"{name}\"?"),
+                    detail,
+                    "Delete category",
+                )
+            }
+        };
+
+        let mut cancel_clicked = false;
+        let mut confirm_clicked = false;
+        let spec = ModalSpec::new("delete_confirm_modal", window_title, icon, 440.0)
+            .tone(Tone::Danger)
+            .order(egui::Order::Tooltip);
+        let (closed, _) = show_modal(ctx, p, &spec, |ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&headline)
+                        .font(FontId::new(14.5, semibold_family()))
+                        .color(p.text_primary),
+                )
+                .wrap(),
+            );
+            ui.add(
+                egui::Label::new(RichText::new(&detail).size(13.0).color(p.text_secondary)).wrap(),
+            );
+            modal_footer(ui, |ui| {
+                if Btn::danger(confirm_label).show(ui, p).clicked() {
+                    confirm_clicked = true;
+                }
+                if Btn::secondary("Cancel").show(ui, p).clicked() {
+                    cancel_clicked = true;
+                }
+            });
+        });
+
+        if closed || cancel_clicked {
+            self.pending_delete = None;
+            return;
+        }
+
+        if confirm_clicked {
+            self.pending_delete = None;
+            match pending {
+                PendingDeleteConfirm::MoveRecordToTrash { id, .. } => {
+                    let moved = self
+                        .session
+                        .as_mut()
+                        .is_some_and(|s| s.data.move_to_trash(&id));
+                    if moved {
+                        if self.viewing_entry_id.as_deref() == Some(id.as_str()) {
+                            self.viewing_entry_id = None;
+                            self.reveal_preview_password = false;
+                        }
+                        if self.selected_entry_id.as_deref() == Some(id.as_str()) {
+                            self.selected_entry_id = None;
+                        }
+                        if self.persist_session() {
+                            self.show_toast("Moved to Recycle Bin (kept 30 days)", ToastKind::Info);
+                        }
+                    }
+                }
+                PendingDeleteConfirm::DeleteRecordForever { id, .. } => {
+                    let deleted = self
+                        .session
+                        .as_mut()
+                        .is_some_and(|s| s.data.permanently_delete(&id));
+                    if self.viewing_entry_id.as_deref() == Some(id.as_str()) {
+                        self.viewing_entry_id = None;
+                        self.reveal_preview_password = false;
+                    }
+                    if self.selected_entry_id.as_deref() == Some(id.as_str()) {
+                        self.selected_entry_id = None;
+                    }
+                    if deleted && self.persist_session() {
+                        self.show_toast("Item permanently deleted", ToastKind::Info);
+                    }
+                }
+                PendingDeleteConfirm::DeleteCategory { name, .. } => {
+                    if let Some(session) = &mut self.session {
+                        match session.data.remove_category(&name) {
+                            Ok(()) => {
+                                if self.filter == CategoryFilter::Category(name.clone()) {
+                                    self.filter = CategoryFilter::All;
+                                }
+                                if self.persist_session() {
+                                    self.show_toast(format!("Removed '{name}'"), ToastKind::Info);
+                                }
+                            }
+                            Err(err) => self.show_toast(err.to_string(), ToastKind::Error),
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn section_title(ui: &mut Ui, p: &Palette, icon: Icon, title: &str) {
+    ui.horizontal(|ui| {
+        let (ir, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+        paint_icon(ui.painter(), ir, icon, p.text_muted);
+        eyebrow(ui, title, p);
+    });
+    ui.add_space(6.0);
+}
+
+/// File name + full-path tooltip + action button. Returns `true` when the button is clicked.
+fn file_chip(
+    ui: &mut Ui,
+    p: &Palette,
+    name: &str,
+    full: &str,
+    action: &str,
+    enabled: bool,
+) -> bool {
+    let mut clicked = false;
+    Frame::new()
+        .fill(p.bg_elevated)
+        .stroke(Stroke::new(1.0_f32, p.border_subtle))
+        .corner_radius(CornerRadius::same(RADIUS_MD))
+        .inner_margin(Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (tile, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+                paint_icon_tile(
+                    ui.painter(),
+                    tile,
+                    Icon::Folder,
+                    p.accent_text,
+                    p.accent_soft,
+                );
+                ui.add_space(2.0);
+                let w = (ui.available_width() - 90.0).max(60.0);
+                ui.add_sized(
+                    [w, 22.0],
+                    egui::Label::new(
+                        RichText::new(name)
+                            .font(FontId::new(13.0, semibold_family()))
+                            .color(p.text_primary),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(full);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if Btn::secondary(action)
+                        .small()
+                        .enabled(enabled)
+                        .show(ui, p)
+                        .clicked()
+                    {
+                        clicked = true;
+                    }
+                });
+            });
+        });
+    clicked
+}
+
+fn busy_row(ui: &mut Ui, p: &Palette, text: &str) {
+    Frame::new()
+        .fill(p.accent_soft)
+        .corner_radius(CornerRadius::same(RADIUS_MD))
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(
+                    RichText::new(text)
+                        .font(FontId::new(13.0, semibold_family()))
+                        .color(p.accent_text),
+                );
+            });
+        });
 }

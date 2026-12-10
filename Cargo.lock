@@ -1992,6 +1992,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "mypasskey"
+version = "1.0.0"
+dependencies = [
+ "aes-gcm",
+ "arboard",
+ "argon2",
+ "chrono",
+ "eframe",
+ "egui",
+ "image",
+ "open",
+ "rand 0.8.8",
+ "rfd",
+ "serde",
+ "serde_json",
+ "subtle",
+ "uuid",
+ "winresource",
+ "zeroize",
+]
+
+[[package]]
 name = "naga"
 version = "24.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2803,28 +2825,6 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "windows-sys 0.59.0",
-]
-
-[[package]]
-name = "rust-vault"
-version = "0.1.0"
-dependencies = [
- "aes-gcm",
- "arboard",
- "argon2",
- "chrono",
- "eframe",
- "egui",
- "image",
- "open",
- "rand 0.8.8",
- "rfd",
- "serde",
- "serde_json",
- "subtle",
- "uuid",
- "winresource",
- "zeroize",
 ]
 
 [[package]]

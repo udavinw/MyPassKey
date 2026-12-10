@@ -1,7 +1,7 @@
 /target
 /dist
-*.rvault
-*.rvbackup
+*.mpk
+*.mpkbackup
 *.enc
 *.tmp
-rustvault.config.json
+mypasskey.config.json

@@ -1,4 +1,4 @@
-//! Cryptographic primitives for RustVault.
+//! Cryptographic primitives for MyPassKey.
 //!
 //! Uses RFC 9106 **Argon2id** with application-bound secret keys (`K`) and **AES-256-GCM** AEAD
 //! with full header authentication (AAD) and strict parameter bounds validation.
@@ -14,14 +14,14 @@ use zeroize::Zeroizing;
 /// Legacy v1 format magic (read-only compatibility; auto-upgraded to v2 on save).
 pub const VAULT_MAGIC_V1: &[u8; 8] = b"PMVLT01\0";
 /// Production v2 format magic (app-bound keyed Argon2id + AES-256-GCM AEAD).
-pub const VAULT_MAGIC_V2: &[u8; 8] = b"RVLT02\0\0";
-/// Dedicated encrypted export / backup format magic (app-bound, unreadable outside RustVault).
-pub const BACKUP_MAGIC: &[u8; 8] = b"RVBAK01\0";
+pub const VAULT_MAGIC_V2: &[u8; 8] = b"MPKEY02\0";
+/// Dedicated encrypted export / backup format magic (app-bound, unreadable outside MyPassKey).
+pub const BACKUP_MAGIC: &[u8; 8] = b"MPKBAK1\0";
 
 /// Application-bound secret pepper mixed into Argon2id's RFC 9106 secret key (`K`) parameter.
-const APP_SECRET_PEPPER: &[u8; 32] = b"RustVault::v2::AppBound::KDFKey!";
-/// Dedicated app-bound secret pepper for encrypted export / backup packages (`.rvbackup`).
-const BACKUP_SECRET_PEPPER: &[u8; 32] = b"RustVault::Backup::AppOnly::Key!";
+const APP_SECRET_PEPPER: &[u8; 32] = b"MyPassKey::v2::AppBound::KDFKey!";
+/// Dedicated app-bound secret pepper for encrypted export / backup packages (`.mpkbackup`).
+const BACKUP_SECRET_PEPPER: &[u8; 32] = b"MyPassKey::Backup::AppOnly::Key!";
 
 pub const SALT_LEN: usize = 16;
 pub const NONCE_LEN: usize = 12;
@@ -117,7 +117,7 @@ fn generate_nonce() -> [u8; NONCE_LEN] {
     nonce
 }
 
-/// Derives a 256-bit AES key using Argon2id bound to RustVault's application secret (v2).
+/// Derives a 256-bit AES key using Argon2id bound to MyPassKey's application secret (v2).
 pub fn derive_key(
     master_password: &str,
     salt: &[u8; SALT_LEN],
@@ -208,7 +208,7 @@ struct ParsedHeader<'a> {
 fn parse_header(blob: &[u8]) -> Result<ParsedHeader<'_>, CryptoError> {
     if blob.len() < HEADER_LEN + GCM_TAG_LEN {
         return Err(CryptoError::InvalidFormat(
-            "File is too short to be a valid RustVault archive.",
+            "File is too short to be a valid MyPassKey archive.",
         ));
     }
 
@@ -286,7 +286,7 @@ pub fn decrypt_with_password(
         Some(m) if m == VAULT_MAGIC_V1 => KeyDomain::V1Legacy,
         _ => {
             return Err(CryptoError::InvalidFormat(
-                "File was not created by RustVault.",
+                "File was not created by MyPassKey.",
             ))
         }
     };
@@ -326,8 +326,8 @@ pub fn decrypt_with_password(
     })
 }
 
-/// Encrypts exported data into a dedicated `.rvbackup` blob bound to RustVault's backup secret key
-/// and the user's Master / Admin password. Unreadable outside RustVault.
+/// Encrypts exported data into a dedicated `.mpkbackup` blob bound to MyPassKey's backup secret key
+/// and the user's Master / Admin password. Unreadable outside MyPassKey.
 pub fn encrypt_backup_with_password(
     plaintext: &[u8],
     admin_password: &str,
@@ -341,7 +341,7 @@ pub fn encrypt_backup_with_password(
     seal_with_magic(*BACKUP_MAGIC, plaintext, &key, &salt, params)
 }
 
-/// Decrypts either a dedicated `.rvbackup` export file OR an existing `.rvault`/`.enc` vault file
+/// Decrypts either a dedicated `.mpkbackup` export file OR an existing `.mpk`/`.enc` vault file
 /// using the required Master / Admin password.
 pub fn decrypt_backup_or_vault(
     blob: &[u8],

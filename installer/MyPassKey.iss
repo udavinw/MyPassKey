@@ -1,14 +1,14 @@
-; RustVault Windows Setup Installer Script (Inno Setup 6)
+; MyPassKey Windows Setup Installer Script (Inno Setup 6)
 ; Copyright © 2026 Developed by Udavin Wijesundara — https://udavinwijesundara.com
 
-#define MyAppName "RustVault"
-#define MyAppVersion "0.1.0"
+#define MyAppName "MyPassKey"
+#define MyAppVersion "1.0.0"
 #define MyAppPublisher "Udavin Wijesundara"
 #define MyAppURL "https://udavinwijesundara.com"
-#define MyAppExeName "RustVault.exe"
+#define MyAppExeName "MyPassKey.exe"
 
 [Setup]
-AppId={{8E5F29D4-7B41-4A92-9B61-2C7D6A9E3011}
+AppId={{6C3A9E41-5D2B-48F7-A119-7F0E4C8B2D55}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
@@ -19,7 +19,7 @@ AppUpdatesURL={#MyAppURL}
 AppCopyright=Copyright © 2026 Developed by Udavin Wijesundara (udavinwijesundara.com)
 VersionInfoVersion={#MyAppVersion}.0
 VersionInfoCompany={#MyAppPublisher}
-VersionInfoDescription=RustVault Encrypted Password Manager Setup
+VersionInfoDescription=MyPassKey Encrypted Password Manager Setup
 VersionInfoCopyright=Copyright © 2026 Developed by Udavin Wijesundara
 VersionInfoProductName={#MyAppName}
 VersionInfoProductVersion={#MyAppVersion}
@@ -37,8 +37,10 @@ CloseApplications=yes
 RestartApplications=no
 
 OutputDir=..\dist
-OutputBaseFilename=RustVault-Setup-{#MyAppVersion}-x64
+OutputBaseFilename=MyPassKey-Setup-{#MyAppVersion}-x64
 SetupIconFile=..\assets\icon.ico
+WizardImageFile=..\assets\wizard_banner.bmp
+WizardSmallImageFile=..\assets\wizard_small.bmp
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName}
 
@@ -53,8 +55,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
-Source: "..\target\release\rust-vault.exe"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
-Source: "..\dist\RustVault-v{#MyAppVersion}-windows-x64\QUICK_START.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\target\release\mypasskey.exe"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
+Source: "..\dist\MyPassKey-v{#MyAppVersion}-windows-x64\QUICK_START.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

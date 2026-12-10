@@ -1,40 +1,58 @@
 //! Top-level application state, background workers, shortcuts, and lifecycle management.
 
+mod detail;
+mod list;
 mod lock_screen;
 mod modals;
 mod sidebar;
-mod table;
 mod top_nav;
 mod widgets;
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use arboard::Clipboard;
 use egui::{
-    Align2, Color32, CornerRadius, FontId, Frame, Id, Key, Margin, Modifiers, RichText, Sense,
-    Stroke, Vec2,
+    Align2, CornerRadius, FontId, Frame, Id, Key, Margin, Modifiers, RichText, Sense, Stroke, Vec2,
 };
-use rust_vault::browser::{detect_installed_browsers, open_url_in_browser, BrowserChoice};
-use rust_vault::model::{PasswordEntry, ThemeMode, VaultData};
-use rust_vault::password_gen::{evaluate_strength, generate_password, GeneratorOptions};
-use rust_vault::storage::{
+use mypasskey::browser::{detect_installed_browsers, open_url_in_browser, BrowserChoice};
+use mypasskey::model::{PasswordEntry, ThemeMode, VaultData};
+use mypasskey::password_gen::{
+    evaluate_strength, generate_password, GeneratorOptions, StrengthLevel,
+};
+use mypasskey::storage::{
     apply_imported_vault, change_master_password, create_new_vault, export_encrypted_data,
     load_app_config, read_encrypted_import, resolve_initial_vault_path, save_app_config,
     save_session, unlock_vault, AppConfig, ImportMode, UnlockedSession, VaultError,
 };
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::icons::load_logo_texture;
-use crate::theme::{apply_theme, configure_fonts, semibold_family, Palette};
+use crate::icons::{load_logo_texture, paint_icon, Icon};
+use crate::theme::{apply_theme, configure_fonts, semibold_family, Palette, RADIUS_LG};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum CategoryFilter {
     All,
     Favorites,
     Category(String),
+    Weak,
+    Reused,
     RecycleBin,
+}
+
+impl CategoryFilter {
+    pub(super) fn heading(&self) -> String {
+        match self {
+            Self::All => "All Items".to_owned(),
+            Self::Favorites => "Favorites".to_owned(),
+            Self::Category(c) => c.clone(),
+            Self::Weak => "Weak Passwords".to_owned(),
+            Self::Reused => "Reused Passwords".to_owned(),
+            Self::RecycleBin => "Recycle Bin".to_owned(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +61,97 @@ pub(super) enum SortColumn {
     Username,
     Password,
     Url,
+    /// Notes column (or deletion/expiration time inside the Recycle Bin).
     Notes,
+}
+
+/// Password-health findings for the unlocked vault. Holds record ids only — never secrets.
+#[derive(Default)]
+pub(super) struct VaultHealth {
+    weak_ids: HashSet<String>,
+    /// Record id -> number of *other* active records sharing the same password.
+    reuse_counts: HashMap<String, usize>,
+    active_total: usize,
+}
+
+impl VaultHealth {
+    fn compute(data: &VaultData) -> Self {
+        let mut weak_ids = HashSet::new();
+        let mut groups: HashMap<&str, Vec<&str>> = HashMap::new();
+        let mut active_total = 0;
+        for e in data.entries.iter().filter(|e| !e.is_deleted()) {
+            active_total += 1;
+            if e.password.is_empty() {
+                continue;
+            }
+            if matches!(
+                evaluate_strength(&e.password).level,
+                StrengthLevel::VeryWeak | StrengthLevel::Weak
+            ) {
+                weak_ids.insert(e.id.clone());
+            }
+            groups.entry(e.password.as_str()).or_default().push(&e.id);
+        }
+        let mut reuse_counts = HashMap::new();
+        for ids in groups.values().filter(|ids| ids.len() > 1) {
+            for id in ids {
+                reuse_counts.insert((*id).to_owned(), ids.len() - 1);
+            }
+        }
+        Self {
+            weak_ids,
+            reuse_counts,
+            active_total,
+        }
+    }
+
+    pub(super) fn is_weak(&self, id: &str) -> bool {
+        self.weak_ids.contains(id)
+    }
+
+    pub(super) fn reuse_count(&self, id: &str) -> usize {
+        self.reuse_counts.get(id).copied().unwrap_or(0)
+    }
+
+    pub(super) fn weak_count(&self) -> usize {
+        self.weak_ids.len()
+    }
+
+    pub(super) fn reused_count(&self) -> usize {
+        self.reuse_counts.len()
+    }
+
+    /// Percentage of active records with no weak/reused finding.
+    pub(super) fn score(&self) -> Option<u8> {
+        if self.active_total == 0 {
+            return None;
+        }
+        let flagged = self
+            .weak_ids
+            .iter()
+            .chain(self.reuse_counts.keys())
+            .collect::<HashSet<_>>()
+            .len();
+        let healthy = self.active_total.saturating_sub(flagged);
+        Some(((healthy * 100) / self.active_total) as u8)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum PendingDeleteConfirm {
+    MoveRecordToTrash {
+        id: String,
+        title: String,
+    },
+    DeleteRecordForever {
+        id: String,
+        title: String,
+    },
+    DeleteCategory {
+        name: String,
+        affected_records: usize,
+        fallback_category: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -252,11 +360,13 @@ pub struct PasswordManagerApp {
     pub(super) search_highlight_idx: usize,
     pub(super) search_bar_rect: Option<egui::Rect>,
     pub(super) drawer_open: bool,
+    pub(super) health: VaultHealth,
     pub(super) sort_col: SortColumn,
     pub(super) sort_asc: bool,
     pub(super) selected_entry_id: Option<String>,
+    pub(super) scroll_selected_into_view: bool,
     pub(super) reveal_preview_password: bool,
-    pub(super) confirm_delete_id: Option<String>,
+    pub(super) pending_delete: Option<PendingDeleteConfirm>,
     pub(super) confirm_empty_bin: bool,
 
     pub(super) adding_category: bool,
@@ -327,11 +437,13 @@ impl PasswordManagerApp {
             search_highlight_idx: 0,
             search_bar_rect: None,
             drawer_open: false,
+            health: VaultHealth::default(),
             sort_col: SortColumn::Title,
             sort_asc: true,
             selected_entry_id: None,
+            scroll_selected_into_view: false,
             reveal_preview_password: false,
-            confirm_delete_id: None,
+            pending_delete: None,
             confirm_empty_bin: false,
             adding_category: false,
             needs_category_focus: false,
@@ -377,7 +489,7 @@ impl PasswordManagerApp {
     pub(super) fn pick_open_existing_vault(&mut self) {
         let mut dlg = rfd::FileDialog::new()
             .set_title("Open Encrypted Vault")
-            .add_filter("RustVault Files", &["rvault", "enc"])
+            .add_filter("MyPassKey Files", &["mpk", "enc"])
             .add_filter("All Files", &["*"]);
         if let Some(parent) = self.vault_path.parent() {
             if parent.exists() {
@@ -393,8 +505,8 @@ impl PasswordManagerApp {
     pub(super) fn pick_new_vault_location(&mut self) {
         let mut dlg = rfd::FileDialog::new()
             .set_title("Choose Location for New Vault")
-            .set_file_name("vault.rvault")
-            .add_filter("RustVault Encrypted File", &["rvault"]);
+            .set_file_name("vault.mpk")
+            .add_filter("MyPassKey Encrypted File", &["mpk"]);
         if let Some(parent) = self.vault_path.parent() {
             if parent.exists() {
                 dlg = dlg.set_directory(parent);
@@ -416,9 +528,9 @@ impl PasswordManagerApp {
                 self.vault_path
                     .file_name()
                     .and_then(|s| s.to_str())
-                    .unwrap_or("vault.rvault"),
+                    .unwrap_or("vault.mpk"),
             )
-            .add_filter("RustVault Encrypted File", &["rvault"]);
+            .add_filter("MyPassKey Encrypted File", &["mpk"]);
         if let Some(parent) = self.vault_path.parent() {
             if parent.exists() {
                 dlg = dlg.set_directory(parent);
@@ -441,13 +553,13 @@ impl PasswordManagerApp {
 
     pub(super) fn start_export_dialog(&mut self) {
         let default_name = format!(
-            "rustvault-export-{}.rvbackup",
+            "mypasskey-export-{}.mpkbackup",
             chrono::Local::now().format("%Y-%m-%d")
         );
         let mut dlg = rfd::FileDialog::new()
             .set_title("Choose Destination for Encrypted Export")
             .set_file_name(&default_name)
-            .add_filter("RustVault Encrypted Backup", &["rvbackup"]);
+            .add_filter("MyPassKey Encrypted Backup", &["mpkbackup"]);
         if let Some(parent) = self.vault_path.parent() {
             if parent.exists() {
                 dlg = dlg.set_directory(parent);
@@ -462,7 +574,7 @@ impl PasswordManagerApp {
     pub(super) fn start_import_dialog(&mut self) {
         let mut dlg = rfd::FileDialog::new()
             .set_title("Select Encrypted Backup or Vault to Import")
-            .add_filter("RustVault Backups & Vaults", &["rvbackup", "rvault", "enc"])
+            .add_filter("MyPassKey Backups & Vaults", &["mpkbackup", "mpk", "enc"])
             .add_filter("All Files", &["*"]);
         if let Some(parent) = self.vault_path.parent() {
             if parent.exists() {
@@ -562,7 +674,7 @@ impl PasswordManagerApp {
         self.toast = Some(Toast {
             message: message.into(),
             kind,
-            expires_at: Instant::now() + Duration::from_millis(2400),
+            expires_at: Instant::now() + Duration::from_millis(2600),
         });
     }
 
@@ -624,6 +736,13 @@ impl PasswordManagerApp {
         } else {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
+    }
+
+    /// Seconds until a copied secret is wiped from the clipboard, if a wipe is pending.
+    pub(super) fn clipboard_clear_remaining(&self) -> Option<u64> {
+        self.clipboard_auto_clear
+            .as_ref()
+            .map(|(_, at)| at.saturating_duration_since(Instant::now()).as_secs() + 1)
     }
 
     pub(super) fn is_recently_copied(&self, key: &str) -> bool {
@@ -717,22 +836,91 @@ impl PasswordManagerApp {
         };
         self.viewing_entry_id = None;
         self.editor_form = Some(EntryForm::new_with_category(default_cat));
-        self.confirm_delete_id = None;
+        self.pending_delete = None;
         self.drawer_open = false;
     }
 
+    /// Opens a record in the centered View Details popup modal.
     pub(super) fn open_view_entry(&mut self, id: String) {
         self.close_editor();
+        if self.selected_entry_id.as_deref() != Some(id.as_str()) {
+            self.reveal_preview_password = false;
+        }
         self.selected_entry_id = Some(id.clone());
         self.viewing_entry_id = Some(id);
-        self.reveal_preview_password = false;
-        self.confirm_delete_id = None;
+        self.pending_delete = None;
+    }
+
+    /// Opens a search hit, widening the filter when the record is not in the current view.
+    pub(super) fn reveal_entry_from_search(&mut self, id: String) {
+        self.search_dropdown_open = false;
+        if !self.filtered_entries().iter().any(|e| e.id == id) {
+            self.filter = CategoryFilter::All;
+        }
+        self.open_view_entry(id);
     }
 
     pub(super) fn start_edit_entry(&mut self, entry: &PasswordEntry) {
         self.viewing_entry_id = None;
         self.editor_form = Some(EntryForm::from_entry(entry));
-        self.confirm_delete_id = None;
+        self.pending_delete = None;
+    }
+
+    pub(super) fn request_trash_record(&mut self, id: &str) {
+        let Some(title) = self.session.as_ref().and_then(|s| {
+            s.data
+                .entries
+                .iter()
+                .find(|e| e.id == id)
+                .map(|e| e.title.clone())
+        }) else {
+            return;
+        };
+        self.pending_delete = Some(PendingDeleteConfirm::MoveRecordToTrash {
+            id: id.to_owned(),
+            title,
+        });
+    }
+
+    pub(super) fn request_delete_record_forever(&mut self, id: &str) {
+        let Some(title) = self.session.as_ref().and_then(|s| {
+            s.data
+                .entries
+                .iter()
+                .find(|e| e.id == id)
+                .map(|e| e.title.clone())
+        }) else {
+            return;
+        };
+        self.pending_delete = Some(PendingDeleteConfirm::DeleteRecordForever {
+            id: id.to_owned(),
+            title,
+        });
+    }
+
+    pub(super) fn request_delete_category(&mut self, name: &str) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        let affected_records = session
+            .data
+            .entries
+            .iter()
+            .filter(|e| e.category.eq_ignore_ascii_case(name))
+            .count();
+        let fallback_category = session
+            .data
+            .categories
+            .iter()
+            .find(|c| !c.eq_ignore_ascii_case(name))
+            .cloned()
+            .unwrap_or_else(|| "Personal".to_owned());
+        self.drawer_open = false;
+        self.pending_delete = Some(PendingDeleteConfirm::DeleteCategory {
+            name: name.to_owned(),
+            affected_records,
+            fallback_category,
+        });
     }
 
     pub(super) fn close_editor(&mut self) {
@@ -853,7 +1041,7 @@ impl PasswordManagerApp {
         self.search_bar_rect = None;
         self.selected_entry_id = None;
         self.reveal_preview_password = false;
-        self.confirm_delete_id = None;
+        self.pending_delete = None;
         self.confirm_empty_bin = false;
         self.show_settings_modal = false;
         self.show_generator_modal = false;
@@ -1125,6 +1313,7 @@ impl PasswordManagerApp {
             || self.viewing_entry_id.is_some()
             || self.export_modal.is_some()
             || self.import_modal.is_some()
+            || self.pending_delete.is_some()
             || self.show_settings_modal
             || self.show_generator_modal;
 
@@ -1150,7 +1339,9 @@ impl PasswordManagerApp {
             self.commit_entry_form();
         }
         if esc {
-            if self.editor_form.is_some() {
+            if self.pending_delete.is_some() {
+                self.pending_delete = None;
+            } else if self.editor_form.is_some() {
                 self.close_editor();
             } else if self.export_modal.is_some() && self.pending_export.is_none() {
                 self.close_export_modal();
@@ -1159,7 +1350,6 @@ impl PasswordManagerApp {
             } else if self.viewing_entry_id.is_some() {
                 self.viewing_entry_id = None;
                 self.reveal_preview_password = false;
-                self.confirm_delete_id = None;
             } else if self.show_generator_modal {
                 self.show_generator_modal = false;
             } else if self.show_settings_modal {
@@ -1197,9 +1387,11 @@ impl PasswordManagerApp {
                 Some(idx) => idx,
             };
             if let Some(target_id) = filtered_ids.get(next_idx) {
+                if self.selected_entry_id.as_deref() != Some(target_id.as_str()) {
+                    self.reveal_preview_password = false;
+                }
                 self.selected_entry_id = Some(target_id.clone());
-                self.reveal_preview_password = false;
-                self.confirm_delete_id = None;
+                self.scroll_selected_into_view = true;
             }
         }
     }
@@ -1265,6 +1457,8 @@ impl PasswordManagerApp {
                 CategoryFilter::Category(cat) => {
                     !e.is_deleted() && e.category.eq_ignore_ascii_case(cat)
                 }
+                CategoryFilter::Weak => !e.is_deleted() && self.health.is_weak(&e.id),
+                CategoryFilter::Reused => !e.is_deleted() && self.health.reuse_count(&e.id) > 0,
             })
             .cloned()
             .collect();
@@ -1349,30 +1543,41 @@ impl PasswordManagerApp {
 
     fn render_main_workspace(&mut self, ctx: &egui::Context, p: &Palette) {
         let win_w = ctx.screen_rect().width();
-        let show_permanent_sidebar = win_w >= 860.0;
-        if show_permanent_sidebar {
+        let show_sidebar = win_w >= 860.0;
+        if show_sidebar {
             self.drawer_open = false;
+        }
+        if let Some(session) = &self.session {
+            self.health = VaultHealth::compute(&session.data);
         }
 
         let filtered = self.filtered_entries();
+        if self.selected_entry_id.is_some()
+            && !filtered
+                .iter()
+                .any(|e| self.selected_entry_id.as_deref() == Some(e.id.as_str()))
+        {
+            self.selected_entry_id = None;
+            self.reveal_preview_password = false;
+        }
         let filtered_ids: Vec<String> = filtered.iter().map(|e| e.id.clone()).collect();
         self.handle_global_shortcuts(ctx, &filtered_ids);
         if self.session.is_none() {
             return;
         }
 
-        self.render_top_nav_bar(ctx, p, !show_permanent_sidebar);
+        self.render_top_nav_bar(ctx, p, !show_sidebar);
         if self.session.is_none() {
             return;
         }
+        self.render_status_bar(ctx, p);
 
-        if show_permanent_sidebar {
+        if show_sidebar {
             self.render_sidebar_column(ctx, p);
         }
+        self.render_list_panel(ctx, p, &filtered);
 
-        self.render_table_workspace(ctx, p, &filtered, !show_permanent_sidebar);
-
-        if !show_permanent_sidebar && self.drawer_open {
+        if !show_sidebar && self.drawer_open {
             self.render_sidebar_drawer(ctx, p);
         }
 
@@ -1380,6 +1585,7 @@ impl PasswordManagerApp {
             || self.editor_form.is_some()
             || self.export_modal.is_some()
             || self.import_modal.is_some()
+            || self.pending_delete.is_some()
             || self.show_generator_modal
             || self.show_settings_modal;
 
@@ -1394,23 +1600,16 @@ impl PasswordManagerApp {
                 .fixed_pos(screen.min)
                 .show(ctx, |ui| {
                     let resp = ui.allocate_rect(screen, Sense::click());
-                    ui.painter().rect_filled(
-                        screen,
-                        CornerRadius::ZERO,
-                        Color32::from_black_alpha(if self.theme_mode == ThemeMode::Light {
-                            58
-                        } else {
-                            105
-                        }),
-                    );
+                    ui.painter()
+                        .rect_filled(screen, CornerRadius::ZERO, p.scrim);
                     if resp.clicked()
                         && self.editor_form.is_none()
                         && self.export_modal.is_none()
                         && self.import_modal.is_none()
+                        && self.pending_delete.is_none()
                     {
                         self.viewing_entry_id = None;
                         self.reveal_preview_password = false;
-                        self.confirm_delete_id = None;
                         self.show_generator_modal = false;
                         if self.pending_rekey.is_none() {
                             self.show_settings_modal = false;
@@ -1426,9 +1625,12 @@ impl PasswordManagerApp {
         self.render_import_modal(ctx, p);
         self.render_generator_modal(ctx, p);
         self.render_settings_modal(ctx, p);
+        self.render_delete_confirm_modal(ctx, p);
     }
 
     fn render_toast(&mut self, ctx: &egui::Context, p: &Palette) {
+        const TOAST_SECS: f32 = 2.6;
+
         if let Some((_, exp)) = &self.recent_copy_key {
             if Instant::now() >= *exp {
                 self.recent_copy_key = None;
@@ -1440,41 +1642,67 @@ impl PasswordManagerApp {
         let Some(toast) = &self.toast else {
             return;
         };
-        if Instant::now() >= toast.expires_at {
+        let now = Instant::now();
+        if now >= toast.expires_at {
             self.toast = None;
             return;
         }
 
-        let (accent_dot, text_col) = match toast.kind {
-            ToastKind::Success => (p.success, p.text_primary),
-            ToastKind::Info => (p.accent, p.text_primary),
-            ToastKind::Error => (p.danger, p.danger),
+        let remaining = toast.expires_at.duration_since(now).as_secs_f32();
+        let elapsed = TOAST_SECS - remaining;
+        let opacity = (elapsed / 0.15).min(remaining / 0.3).clamp(0.0, 1.0);
+        let lift = (1.0 - (elapsed / 0.18).clamp(0.0, 1.0)) * 8.0;
+
+        let (icon, fg, bg) = match toast.kind {
+            ToastKind::Success => (Icon::Check, p.success, p.success_soft),
+            ToastKind::Info => (Icon::Info, p.accent_text, p.accent_soft),
+            ToastKind::Error => (Icon::Alert, p.danger, p.danger_soft),
         };
+        let bottom_offset = if self.session.is_some() { 48.0 } else { 56.0 };
 
         egui::Area::new(Id::new("toast_overlay"))
-            .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-18.0, -18.0))
+            .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -bottom_offset + lift))
             .order(egui::Order::Tooltip)
+            .interactable(false)
             .show(ctx, |ui| {
+                ui.multiply_opacity(opacity);
                 Frame::new()
-                    .fill(p.bg_surface)
+                    .fill(if p.is_dark {
+                        p.bg_elevated
+                    } else {
+                        p.bg_surface
+                    })
                     .stroke(Stroke::new(1.0_f32, p.border_strong))
-                    .corner_radius(CornerRadius::same(10))
-                    .inner_margin(Margin::symmetric(13, 9))
+                    .corner_radius(CornerRadius::same(RADIUS_LG))
+                    .shadow(p.float_shadow())
+                    .inner_margin(Margin {
+                        left: 10,
+                        right: 16,
+                        top: 9,
+                        bottom: 9,
+                    })
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            let (dot_r, _) =
-                                ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
-                            ui.painter().circle_filled(dot_r.center(), 3.5, accent_dot);
+                            let (tile, _) =
+                                ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+                            ui.painter().rect_filled(tile, CornerRadius::same(7), bg);
+                            paint_icon(
+                                ui.painter(),
+                                egui::Rect::from_center_size(tile.center(), Vec2::splat(13.0)),
+                                icon,
+                                fg,
+                            );
+                            ui.add_space(2.0);
                             ui.label(
                                 RichText::new(&toast.message)
-                                    .font(FontId::new(12.5, semibold_family()))
-                                    .color(text_col),
+                                    .font(FontId::new(13.0, semibold_family()))
+                                    .color(p.text_primary),
                             );
                         });
                     });
             });
 
-        ctx.request_repaint_after(Duration::from_millis(200));
+        ctx.request_repaint_after(Duration::from_millis(16));
     }
 }
 

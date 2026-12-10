@@ -27,7 +27,7 @@ pub fn load_logo_texture(ctx: &egui::Context) -> Option<TextureHandle> {
     let img = image::load_from_memory(APP_LOGO_PNG).ok()?.to_rgba8();
     let (width, height) = img.dimensions();
     let color_image = ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &img);
-    Some(ctx.load_texture("rustvault_app_logo", color_image, TextureOptions::LINEAR))
+    Some(ctx.load_texture("mypasskey_app_logo", color_image, TextureOptions::LINEAR))
 }
 
 /// Renders the embedded app logo cleanly inside a UI layout.
@@ -83,6 +83,21 @@ pub enum Icon {
     Folder,
     Import,
     Export,
+    ShieldCheck,
+    Check,
+    Copy,
+    External,
+    Pencil,
+    Alert,
+    Clock,
+    Globe,
+    User,
+    Note,
+    Repeat,
+    Clipboard,
+    Device,
+    Restore,
+    Info,
 }
 
 /// Clean icon-only ghost button with smooth hover surface and tooltip.
@@ -99,8 +114,11 @@ pub fn icon_button(
 
     if ui.is_rect_visible(rect) {
         if response.hovered() || response.has_focus() {
-            ui.painter()
-                .rect_filled(rect, CornerRadius::same(7), hover_bg);
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::same(crate::theme::RADIUS_SM + 1),
+                hover_bg,
+            );
         }
         let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(size * 0.56));
         paint_icon(ui.painter(), icon_rect, icon, tint);
@@ -157,12 +175,12 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             painter.line_segment([pt(0.78, 0.22), pt(0.22, 0.78)], stroke);
         }
         Icon::Sun => {
-            painter.circle_stroke(c, w * 0.20, stroke);
+            painter.circle_filled(c, w * 0.17, color);
             for i in 0..8 {
                 let a = (i as f32) * (PI / 4.0);
-                let p1 = c + vec2(a.cos(), a.sin()) * (w * 0.31);
-                let p2 = c + vec2(a.cos(), a.sin()) * (w * 0.43);
-                painter.line_segment([p1, p2], stroke);
+                let p1 = c + vec2(a.cos(), a.sin()) * (w * 0.30);
+                let p2 = c + vec2(a.cos(), a.sin()) * (w * 0.42);
+                painter.line_segment([p1, p2], Stroke::new(sw * 0.9, color));
             }
         }
         Icon::Moon => {
@@ -272,17 +290,25 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             painter.line_segment([pt(0.16, 0.72), pt(0.84, 0.72)], stroke);
         }
         Icon::Refresh => {
-            let mut pts = Vec::with_capacity(14);
+            let mut pts = Vec::with_capacity(20);
             let r = w * 0.34;
-            for i in 0..=12 {
-                let a = -0.25 * PI + (i as f32 / 12.0) * (1.55 * PI);
+            let start_a = 0.22 * PI;
+            let sweep = 1.56 * PI;
+            let end_a = start_a + sweep;
+            for i in 0..=18 {
+                let a = start_a + (i as f32 / 18.0) * sweep;
                 pts.push(c + vec2(a.cos(), a.sin()) * r);
             }
             painter.add(egui::Shape::line(pts, stroke));
-            painter.add(egui::Shape::line(
-                vec![pt(0.62, 0.26), pt(0.82, 0.26), pt(0.82, 0.08)],
-                stroke,
-            ));
+
+            // Crisp arrowhead attached cleanly to the clockwise arc end
+            let end = c + vec2(end_a.cos(), end_a.sin()) * r;
+            let tan = vec2(-end_a.sin(), end_a.cos());
+            let rad = vec2(end_a.cos(), end_a.sin());
+            let head = w * 0.17;
+            let wing1 = end - tan * head - rad * (head * 0.85);
+            let wing2 = end - tan * head + rad * (head * 0.85);
+            painter.add(egui::Shape::line(vec![wing1, end, wing2], stroke));
         }
         Icon::Grid => {
             let cr = CornerRadius::same((w * 0.08) as u8);
@@ -358,5 +384,210 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                 stroke,
             ));
         }
+        Icon::ShieldCheck => {
+            let pts = shield_outline(&pt);
+            painter.add(egui::Shape::closed_line(pts, stroke));
+            painter.add(egui::Shape::line(
+                vec![pt(0.35, 0.50), pt(0.46, 0.61), pt(0.66, 0.40)],
+                stroke,
+            ));
+        }
+        Icon::Check => {
+            painter.add(egui::Shape::line(
+                vec![pt(0.18, 0.52), pt(0.40, 0.73), pt(0.82, 0.28)],
+                stroke,
+            ));
+        }
+        Icon::Copy => {
+            let cr = CornerRadius::same((w * 0.10) as u8);
+            painter.rect_stroke(
+                Rect::from_min_max(pt(0.34, 0.34), pt(0.84, 0.84)),
+                cr,
+                stroke,
+                StrokeKind::Middle,
+            );
+            painter.add(egui::Shape::line(
+                vec![
+                    pt(0.66, 0.24),
+                    pt(0.66, 0.16),
+                    pt(0.16, 0.16),
+                    pt(0.16, 0.66),
+                    pt(0.24, 0.66),
+                ],
+                stroke,
+            ));
+        }
+        Icon::External => {
+            painter.add(egui::Shape::line(
+                vec![
+                    pt(0.46, 0.20),
+                    pt(0.18, 0.20),
+                    pt(0.18, 0.82),
+                    pt(0.80, 0.82),
+                    pt(0.80, 0.54),
+                ],
+                stroke,
+            ));
+            painter.line_segment([pt(0.46, 0.54), pt(0.84, 0.16)], stroke);
+            painter.add(egui::Shape::line(
+                vec![pt(0.60, 0.16), pt(0.84, 0.16), pt(0.84, 0.40)],
+                stroke,
+            ));
+        }
+        Icon::Pencil => {
+            painter.add(egui::Shape::closed_line(
+                vec![
+                    pt(0.66, 0.16),
+                    pt(0.84, 0.34),
+                    pt(0.36, 0.82),
+                    pt(0.16, 0.84),
+                    pt(0.18, 0.64),
+                ],
+                stroke,
+            ));
+            painter.line_segment([pt(0.56, 0.26), pt(0.74, 0.44)], stroke);
+        }
+        Icon::Alert => {
+            painter.add(egui::Shape::closed_line(
+                vec![pt(0.50, 0.14), pt(0.88, 0.82), pt(0.12, 0.82)],
+                stroke,
+            ));
+            painter.line_segment([pt(0.50, 0.38), pt(0.50, 0.60)], stroke);
+            painter.circle_filled(pt(0.50, 0.70), (w * 0.06).max(1.1), color);
+        }
+        Icon::Info => {
+            painter.circle_stroke(c, w * 0.38, stroke);
+            painter.line_segment([pt(0.50, 0.46), pt(0.50, 0.70)], stroke);
+            painter.circle_filled(pt(0.50, 0.32), (w * 0.06).max(1.1), color);
+        }
+        Icon::Clock => {
+            painter.circle_stroke(c, w * 0.38, stroke);
+            painter.add(egui::Shape::line(
+                vec![pt(0.50, 0.28), pt(0.50, 0.50), pt(0.66, 0.60)],
+                stroke,
+            ));
+        }
+        Icon::Globe => {
+            painter.circle_stroke(c, w * 0.38, stroke);
+            painter.line_segment([pt(0.12, 0.50), pt(0.88, 0.50)], stroke);
+            let mut meridian = Vec::with_capacity(13);
+            for i in 0..=12 {
+                let t = i as f32 / 12.0;
+                let a = -PI / 2.0 + t * PI;
+                meridian.push(c + vec2(a.cos() * w * 0.17, a.sin() * h * 0.38));
+            }
+            painter.add(egui::Shape::line(meridian.clone(), stroke));
+            let mirrored: Vec<Pos2> = meridian
+                .iter()
+                .map(|q| pos2(2.0 * c.x - q.x, q.y))
+                .collect();
+            painter.add(egui::Shape::line(mirrored, stroke));
+        }
+        Icon::User => {
+            painter.circle_stroke(pt(0.50, 0.34), w * 0.17, stroke);
+            let mut pts = Vec::with_capacity(13);
+            for i in 0..=12 {
+                let a = PI + (i as f32 / 12.0) * PI;
+                pts.push(pos2(
+                    c.x + a.cos() * w * 0.32,
+                    rect.top() + 0.86 * h + a.sin() * h * 0.26,
+                ));
+            }
+            painter.add(egui::Shape::line(pts, stroke));
+        }
+        Icon::Note => {
+            painter.rect_stroke(
+                Rect::from_min_max(pt(0.20, 0.14), pt(0.80, 0.86)),
+                CornerRadius::same((w * 0.10) as u8),
+                stroke,
+                StrokeKind::Middle,
+            );
+            painter.line_segment([pt(0.34, 0.36), pt(0.66, 0.36)], stroke);
+            painter.line_segment([pt(0.34, 0.52), pt(0.66, 0.52)], stroke);
+            painter.line_segment([pt(0.34, 0.68), pt(0.54, 0.68)], stroke);
+        }
+        Icon::Repeat => {
+            painter.add(egui::Shape::line(
+                vec![pt(0.16, 0.50), pt(0.16, 0.30), pt(0.80, 0.30)],
+                stroke,
+            ));
+            painter.add(egui::Shape::line(
+                vec![pt(0.66, 0.16), pt(0.80, 0.30), pt(0.66, 0.44)],
+                stroke,
+            ));
+            painter.add(egui::Shape::line(
+                vec![pt(0.84, 0.50), pt(0.84, 0.70), pt(0.20, 0.70)],
+                stroke,
+            ));
+            painter.add(egui::Shape::line(
+                vec![pt(0.34, 0.56), pt(0.20, 0.70), pt(0.34, 0.84)],
+                stroke,
+            ));
+        }
+        Icon::Clipboard => {
+            painter.rect_stroke(
+                Rect::from_min_max(pt(0.20, 0.20), pt(0.80, 0.88)),
+                CornerRadius::same((w * 0.10) as u8),
+                stroke,
+                StrokeKind::Middle,
+            );
+            painter.rect_stroke(
+                Rect::from_min_max(pt(0.36, 0.12), pt(0.64, 0.28)),
+                CornerRadius::same((w * 0.05) as u8),
+                stroke,
+                StrokeKind::Middle,
+            );
+        }
+        Icon::Device => {
+            painter.rect_stroke(
+                Rect::from_min_max(pt(0.14, 0.18), pt(0.86, 0.66)),
+                CornerRadius::same((w * 0.08) as u8),
+                stroke,
+                StrokeKind::Middle,
+            );
+            painter.line_segment([pt(0.50, 0.66), pt(0.50, 0.80)], stroke);
+            painter.line_segment([pt(0.30, 0.82), pt(0.70, 0.82)], stroke);
+        }
+        Icon::Restore => {
+            let mut pts = Vec::with_capacity(14);
+            let r = w * 0.34;
+            for i in 0..=12 {
+                let a = -0.75 * PI - (i as f32 / 12.0) * (1.55 * PI);
+                pts.push(c + vec2(a.cos(), a.sin()) * r);
+            }
+            painter.add(egui::Shape::line(pts, stroke));
+            painter.add(egui::Shape::line(
+                vec![pt(0.38, 0.26), pt(0.18, 0.26), pt(0.18, 0.08)],
+                stroke,
+            ));
+        }
     }
+}
+
+fn shield_outline(pt: &impl Fn(f32, f32) -> Pos2) -> Vec<Pos2> {
+    let quad = |a: (f32, f32), ctrl: (f32, f32), b: (f32, f32), t: f32| -> Pos2 {
+        let u = 1.0 - t;
+        pt(
+            u * u * a.0 + 2.0 * u * t * ctrl.0 + t * t * b.0,
+            u * u * a.1 + 2.0 * u * t * ctrl.1 + t * t * b.1,
+        )
+    };
+    let mut pts = vec![pt(0.50, 0.10), pt(0.84, 0.22)];
+    for i in 0..=8 {
+        pts.push(quad(
+            (0.84, 0.22),
+            (0.86, 0.70),
+            (0.50, 0.90),
+            i as f32 / 8.0,
+        ));
+    }
+    for i in 1..=8 {
+        pts.push(quad(
+            (0.50, 0.90),
+            (0.14, 0.70),
+            (0.16, 0.22),
+            i as f32 / 8.0,
+        ));
+    }
+    pts
 }

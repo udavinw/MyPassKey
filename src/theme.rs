@@ -1,4 +1,4 @@
-//! Native typography and neutral Light/Dark theme palettes for the desktop interface.
+//! Design tokens (Midnight + Indigo), native typography, and egui style wiring.
 
 use std::sync::Arc;
 
@@ -6,16 +6,22 @@ use egui::{
     Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Shadow, Stroke,
     Style, TextStyle, Visuals,
 };
-use rust_vault::model::ThemeMode;
-use rust_vault::password_gen::StrengthLevel;
+use mypasskey::model::ThemeMode;
+use mypasskey::password_gen::StrengthLevel;
 
-/// Semantic, neutral-first color system with clear 3-pane surface separation.
+/// Corner radius scale shared by every component.
+pub const RADIUS_SM: u8 = 6;
+pub const RADIUS_MD: u8 = 9;
+pub const RADIUS_LG: u8 = 12;
+pub const RADIUS_XL: u8 = 16;
+
+/// Semantic color system. Surfaces step up in lightness from canvas → elevated.
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
+    pub is_dark: bool,
     pub bg_canvas: Color32,
     pub bg_sidebar: Color32,
     pub bg_surface: Color32,
-    pub bg_row_alt: Color32,
     pub bg_elevated: Color32,
     pub bg_hover: Color32,
     pub bg_selected: Color32,
@@ -26,69 +32,87 @@ pub struct Palette {
     pub text_secondary: Color32,
     pub text_muted: Color32,
     pub accent: Color32,
+    pub accent_hover: Color32,
+    pub accent_text: Color32,
     pub accent_soft: Color32,
     pub on_accent: Color32,
     pub success: Color32,
+    pub success_soft: Color32,
     pub warning: Color32,
+    pub warning_soft: Color32,
     pub danger: Color32,
     pub danger_soft: Color32,
     pub star_gold: Color32,
     pub pwd_digit: Color32,
     pub pwd_symbol: Color32,
+    pub scrim: Color32,
+    pub shadow: Color32,
 }
 
 impl Palette {
     pub fn for_mode(mode: ThemeMode) -> Self {
         match mode {
             ThemeMode::Dark => Self {
-                bg_canvas: Color32::from_rgb(17, 17, 19),
-                bg_sidebar: Color32::from_rgb(20, 20, 23),
-                bg_surface: Color32::from_rgb(24, 24, 28),
-                bg_row_alt: Color32::from_rgb(28, 28, 33),
-                bg_elevated: Color32::from_rgb(33, 33, 39),
-                bg_hover: Color32::from_rgb(38, 38, 45),
-                bg_selected: Color32::from_rgba_unmultiplied(47, 129, 247, 34),
-                bg_input: Color32::from_rgb(18, 18, 21),
-                border_subtle: Color32::from_rgb(41, 41, 48),
-                border_strong: Color32::from_rgb(58, 58, 68),
-                text_primary: Color32::from_rgb(244, 244, 246),
-                text_secondary: Color32::from_rgb(188, 188, 198),
-                text_muted: Color32::from_rgb(132, 132, 144),
-                accent: Color32::from_rgb(47, 129, 247),
-                accent_soft: Color32::from_rgba_unmultiplied(47, 129, 247, 30),
+                is_dark: true,
+                bg_canvas: Color32::from_rgb(9, 11, 18),
+                bg_sidebar: Color32::from_rgb(12, 15, 24),
+                bg_surface: Color32::from_rgb(15, 18, 29),
+                bg_elevated: Color32::from_rgb(21, 25, 39),
+                bg_hover: Color32::from_rgb(28, 33, 51),
+                bg_selected: Color32::from_rgba_unmultiplied(99, 102, 241, 40),
+                bg_input: Color32::from_rgb(11, 13, 22),
+                border_subtle: Color32::from_rgb(30, 35, 54),
+                border_strong: Color32::from_rgb(47, 54, 80),
+                text_primary: Color32::from_rgb(236, 238, 247),
+                text_secondary: Color32::from_rgb(170, 176, 199),
+                text_muted: Color32::from_rgb(110, 118, 146),
+                accent: Color32::from_rgb(99, 102, 241),
+                accent_hover: Color32::from_rgb(121, 124, 247),
+                accent_text: Color32::from_rgb(165, 170, 255),
+                accent_soft: Color32::from_rgba_unmultiplied(99, 102, 241, 34),
                 on_accent: Color32::WHITE,
-                success: Color32::from_rgb(48, 209, 88),
-                warning: Color32::from_rgb(255, 179, 64),
-                danger: Color32::from_rgb(255, 69, 58),
-                danger_soft: Color32::from_rgba_unmultiplied(255, 69, 58, 28),
-                star_gold: Color32::from_rgb(255, 204, 0),
-                pwd_digit: Color32::from_rgb(100, 181, 246),
-                pwd_symbol: Color32::from_rgb(244, 143, 177),
+                success: Color32::from_rgb(52, 211, 153),
+                success_soft: Color32::from_rgba_unmultiplied(16, 185, 129, 30),
+                warning: Color32::from_rgb(251, 191, 36),
+                warning_soft: Color32::from_rgba_unmultiplied(245, 158, 11, 28),
+                danger: Color32::from_rgb(251, 113, 133),
+                danger_soft: Color32::from_rgba_unmultiplied(244, 63, 94, 30),
+                star_gold: Color32::from_rgb(251, 191, 36),
+                pwd_digit: Color32::from_rgb(125, 211, 252),
+                pwd_symbol: Color32::from_rgb(244, 114, 182),
+                scrim: Color32::from_black_alpha(150),
+                shadow: Color32::from_black_alpha(140),
             },
             ThemeMode::Light => Self {
-                bg_canvas: Color32::from_rgb(237, 240, 245),
-                bg_sidebar: Color32::from_rgb(229, 233, 239),
-                bg_surface: Color32::from_rgb(247, 248, 250),
-                bg_row_alt: Color32::from_rgb(241, 244, 248),
-                bg_elevated: Color32::from_rgb(235, 239, 245),
-                bg_hover: Color32::from_rgb(222, 228, 238),
-                bg_selected: Color32::from_rgb(211, 229, 252),
-                bg_input: Color32::from_rgb(252, 253, 255),
-                border_subtle: Color32::from_rgb(206, 213, 224),
-                border_strong: Color32::from_rgb(168, 178, 194),
-                text_primary: Color32::from_rgb(24, 30, 41),
-                text_secondary: Color32::from_rgb(58, 67, 82),
-                text_muted: Color32::from_rgb(92, 102, 118),
-                accent: Color32::from_rgb(29, 100, 216),
-                accent_soft: Color32::from_rgb(219, 234, 254),
+                is_dark: false,
+                bg_canvas: Color32::from_rgb(244, 245, 250),
+                bg_sidebar: Color32::from_rgb(237, 239, 247),
+                bg_surface: Color32::from_rgb(255, 255, 255),
+                bg_elevated: Color32::from_rgb(248, 249, 253),
+                bg_hover: Color32::from_rgb(235, 237, 247),
+                bg_selected: Color32::from_rgb(233, 234, 254),
+                bg_input: Color32::from_rgb(255, 255, 255),
+                border_subtle: Color32::from_rgb(225, 228, 239),
+                border_strong: Color32::from_rgb(200, 205, 222),
+                text_primary: Color32::from_rgb(16, 19, 38),
+                text_secondary: Color32::from_rgb(66, 73, 98),
+                text_muted: Color32::from_rgb(108, 115, 140),
+                accent: Color32::from_rgb(79, 70, 229),
+                accent_hover: Color32::from_rgb(67, 56, 202),
+                accent_text: Color32::from_rgb(79, 70, 229),
+                accent_soft: Color32::from_rgb(238, 239, 255),
                 on_accent: Color32::WHITE,
-                success: Color32::from_rgb(18, 128, 66),
-                warning: Color32::from_rgb(176, 102, 0),
-                danger: Color32::from_rgb(198, 40, 40),
-                danger_soft: Color32::from_rgb(252, 224, 224),
-                star_gold: Color32::from_rgb(196, 134, 0),
-                pwd_digit: Color32::from_rgb(24, 96, 204),
-                pwd_symbol: Color32::from_rgb(180, 38, 96),
+                success: Color32::from_rgb(5, 150, 105),
+                success_soft: Color32::from_rgb(214, 247, 231),
+                warning: Color32::from_rgb(196, 110, 4),
+                warning_soft: Color32::from_rgb(254, 243, 199),
+                danger: Color32::from_rgb(225, 29, 72),
+                danger_soft: Color32::from_rgb(255, 228, 232),
+                star_gold: Color32::from_rgb(217, 140, 6),
+                pwd_digit: Color32::from_rgb(37, 99, 235),
+                pwd_symbol: Color32::from_rgb(219, 39, 119),
+                scrim: Color32::from_rgba_unmultiplied(15, 18, 38, 96),
+                shadow: Color32::from_rgba_unmultiplied(20, 24, 60, 40),
             },
         }
     }
@@ -99,14 +123,41 @@ impl Palette {
             StrengthLevel::VeryWeak => self.danger,
             StrengthLevel::Weak => Color32::from_rgb(249, 115, 22),
             StrengthLevel::Fair => self.warning,
-            StrengthLevel::Strong => self.success,
-            StrengthLevel::VeryStrong => self.success,
+            StrengthLevel::Strong | StrengthLevel::VeryStrong => self.success,
+        }
+    }
+
+    /// Large, soft drop shadow for floating surfaces (modals, dropdowns).
+    pub fn float_shadow(&self) -> Shadow {
+        Shadow {
+            offset: [0, 18],
+            blur: 48,
+            spread: 0,
+            color: self.shadow,
+        }
+    }
+
+    /// Subtle shadow for in-page cards.
+    pub fn card_shadow(&self) -> Shadow {
+        Shadow {
+            offset: [0, 2],
+            blur: 10,
+            spread: 0,
+            color: if self.is_dark {
+                Color32::from_black_alpha(60)
+            } else {
+                Color32::from_rgba_unmultiplied(20, 24, 60, 14)
+            },
         }
     }
 }
 
 pub fn semibold_family() -> FontFamily {
     FontFamily::Name("semibold".into())
+}
+
+pub fn bold_family() -> FontFamily {
+    FontFamily::Name("bold".into())
 }
 
 pub fn configure_fonts(ctx: &egui::Context) {
@@ -122,6 +173,12 @@ pub fn configure_fonts(ctx: &egui::Context) {
         r"C:\Windows\Fonts\segoeuib.ttf",
         "/System/Library/Fonts/SFNS.ttf",
         "/usr/share/fonts/truetype/inter/Inter-SemiBold.ttf",
+    ];
+    let bold_candidates = [
+        r"C:\Windows\Fonts\segoeuib.ttf",
+        r"C:\Windows\Fonts\seguisb.ttf",
+        "/System/Library/Fonts/SFNS.ttf",
+        "/usr/share/fonts/truetype/inter/Inter-Bold.ttf",
     ];
     let mono_candidates = [
         r"C:\Windows\Fonts\CascadiaMono.ttf",
@@ -139,18 +196,25 @@ pub fn configure_fonts(ctx: &egui::Context) {
         }
     }
 
-    if let Some(bytes) = load_first_existing(&semibold_candidates) {
-        fonts.font_data.insert(
-            "sys_semibold".to_owned(),
-            Arc::new(FontData::from_owned(bytes)),
-        );
-        let mut family = vec!["sys_semibold".to_owned()];
-        if let Some(default_prop) = fonts.families.get(&FontFamily::Proportional) {
-            family.extend(default_prop.iter().cloned());
+    let default_prop = fonts
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+
+    for (key, family, candidates) in [
+        ("sys_semibold", semibold_family(), &semibold_candidates[..]),
+        ("sys_bold", bold_family(), &bold_candidates[..]),
+    ] {
+        let mut list = Vec::new();
+        if let Some(bytes) = load_first_existing(candidates) {
+            fonts
+                .font_data
+                .insert(key.to_owned(), Arc::new(FontData::from_owned(bytes)));
+            list.push(key.to_owned());
         }
-        fonts.families.insert(semibold_family(), family);
-    } else if let Some(default_prop) = fonts.families.get(&FontFamily::Proportional).cloned() {
-        fonts.families.insert(semibold_family(), default_prop);
+        list.extend(default_prop.iter().cloned());
+        fonts.families.insert(family, list);
     }
 
     if let Some(bytes) = load_first_existing(&mono_candidates) {
@@ -166,12 +230,7 @@ pub fn configure_fonts(ctx: &egui::Context) {
 }
 
 fn load_first_existing(paths: &[&str]) -> Option<Vec<u8>> {
-    for path in paths {
-        if let Ok(bytes) = std::fs::read(path) {
-            return Some(bytes);
-        }
-    }
-    None
+    paths.iter().find_map(|path| std::fs::read(path).ok())
 }
 
 pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) -> Palette {
@@ -194,76 +253,86 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) -> Palette {
         ..Style::default()
     };
 
-    let mut visuals = match mode {
-        ThemeMode::Dark => Visuals::dark(),
-        ThemeMode::Light => Visuals::light(),
+    let mut visuals = if p.is_dark {
+        Visuals::dark()
+    } else {
+        Visuals::light()
     };
 
     visuals.panel_fill = p.bg_canvas;
     visuals.window_fill = p.bg_surface;
     visuals.extreme_bg_color = p.bg_input;
     visuals.faint_bg_color = p.bg_elevated;
+    visuals.code_bg_color = p.bg_elevated;
     visuals.override_text_color = Some(p.text_primary);
-    visuals.selection.bg_fill = p.accent_soft;
-    visuals.selection.stroke = Stroke::new(1.0_f32, p.accent);
-    visuals.text_cursor.stroke = Stroke::new(2.0_f32, p.accent);
-    visuals.hyperlink_color = p.accent;
+    visuals.selection.bg_fill = if p.is_dark {
+        Color32::from_rgba_unmultiplied(99, 102, 241, 90)
+    } else {
+        Color32::from_rgb(199, 202, 255)
+    };
+    // Focus ring for text inputs.
+    visuals.selection.stroke = Stroke::new(1.5_f32, p.accent);
+    visuals.text_cursor.stroke = Stroke::new(2.0_f32, p.accent_text);
+    visuals.hyperlink_color = p.accent_text;
     visuals.warn_fg_color = p.warning;
     visuals.error_fg_color = p.danger;
+    visuals.striped = false;
 
-    let is_light = mode == ThemeMode::Light;
-    let control_border = if is_light {
-        p.border_strong
-    } else {
-        p.border_subtle
-    };
-
-    visuals.window_corner_radius = CornerRadius::same(12);
-    visuals.menu_corner_radius = CornerRadius::same(8);
-    visuals.window_stroke = Stroke::new(1.0_f32, control_border);
-    visuals.window_shadow = Shadow {
+    visuals.window_corner_radius = CornerRadius::same(RADIUS_XL);
+    visuals.menu_corner_radius = CornerRadius::same(RADIUS_MD);
+    visuals.window_stroke = Stroke::new(1.0_f32, p.border_strong);
+    visuals.window_shadow = p.float_shadow();
+    visuals.popup_shadow = Shadow {
         offset: [0, 10],
         blur: 28,
         spread: 0,
-        color: Color32::from_black_alpha(if is_light { 44 } else { 120 }),
+        color: p.shadow,
     };
 
-    let cr = CornerRadius::same(7);
-    visuals.widgets.noninteractive.bg_fill = p.bg_surface;
-    visuals.widgets.noninteractive.weak_bg_fill = p.bg_surface;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.border_subtle);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
-    visuals.widgets.noninteractive.corner_radius = cr;
+    let cr = CornerRadius::same(RADIUS_MD);
+    let w = &mut visuals.widgets;
 
-    visuals.widgets.inactive.bg_fill = p.bg_elevated;
-    visuals.widgets.inactive.weak_bg_fill = p.bg_elevated;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, control_border);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
-    visuals.widgets.inactive.corner_radius = cr;
+    w.noninteractive.bg_fill = p.bg_surface;
+    w.noninteractive.weak_bg_fill = p.bg_surface;
+    w.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.border_subtle);
+    w.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
+    w.noninteractive.corner_radius = cr;
 
-    visuals.widgets.hovered.bg_fill = p.bg_hover;
-    visuals.widgets.hovered.weak_bg_fill = p.bg_hover;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.border_strong);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
-    visuals.widgets.hovered.corner_radius = cr;
+    w.inactive.bg_fill = p.bg_elevated;
+    w.inactive.weak_bg_fill = p.bg_elevated;
+    w.inactive.bg_stroke = Stroke::new(1.0_f32, p.border_strong);
+    w.inactive.fg_stroke = Stroke::new(1.0_f32, p.text_secondary);
+    w.inactive.corner_radius = cr;
 
-    visuals.widgets.active.bg_fill = p.accent_soft;
-    visuals.widgets.active.weak_bg_fill = p.accent_soft;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, p.accent);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
-    visuals.widgets.active.corner_radius = cr;
+    w.hovered.bg_fill = p.bg_hover;
+    w.hovered.weak_bg_fill = p.bg_hover;
+    w.hovered.bg_stroke = Stroke::new(1.0_f32, p.accent);
+    w.hovered.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
+    w.hovered.corner_radius = cr;
+    w.hovered.expansion = 0.0;
 
-    visuals.widgets.open.bg_fill = p.bg_hover;
-    visuals.widgets.open.weak_bg_fill = p.bg_hover;
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, p.accent);
-    visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
-    visuals.widgets.open.corner_radius = cr;
+    w.active.bg_fill = p.accent_soft;
+    w.active.weak_bg_fill = p.accent_soft;
+    w.active.bg_stroke = Stroke::new(1.5_f32, p.accent);
+    w.active.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
+    w.active.corner_radius = cr;
+    w.active.expansion = 0.0;
+
+    w.open.bg_fill = p.bg_hover;
+    w.open.weak_bg_fill = p.bg_hover;
+    w.open.bg_stroke = Stroke::new(1.0_f32, p.accent);
+    w.open.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
+    w.open.corner_radius = cr;
 
     style.visuals = visuals;
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-    style.spacing.button_padding = egui::vec2(10.0, 6.0);
-    style.spacing.window_margin = Margin::same(18);
-    style.spacing.scroll.bar_width = 5.0;
+    style.spacing.button_padding = egui::vec2(12.0, 7.0);
+    style.spacing.interact_size.y = 30.0;
+    style.spacing.window_margin = Margin::same(0);
+    style.spacing.menu_margin = Margin::same(6);
+    style.spacing.combo_height = 260.0;
+    style.spacing.slider_rail_height = 5.0;
+    style.spacing.scroll.bar_width = 6.0;
     style.spacing.scroll.floating = true;
     style.interaction.tooltip_delay = 0.35;
 
