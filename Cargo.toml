@@ -5,6 +5,7 @@ edition = "2021"
 rust-version = "1.78"
 authors = ["Udavin Wijesundara <https://udavinwijesundara.com>"]
 homepage = "https://udavinwijesundara.com"
+repository = "https://github.com/udavinw/MyPassKey"
 description = "MyPassKey — A production-grade, secure desktop password manager in pure Rust"
 
 [lib]
