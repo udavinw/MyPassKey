@@ -489,7 +489,7 @@ impl PasswordManagerApp {
     pub(super) fn pick_open_existing_vault(&mut self) {
         let mut dlg = rfd::FileDialog::new()
             .set_title("Open Encrypted Vault")
-            .add_filter("MyPassKey Files", &["mpk", "enc"])
+            .add_filter("MyPassKey Vaults", &["mpk"])
             .add_filter("All Files", &["*"]);
         if let Some(parent) = self.vault_path.parent() {
             if parent.exists() {
@@ -574,7 +574,7 @@ impl PasswordManagerApp {
     pub(super) fn start_import_dialog(&mut self) {
         let mut dlg = rfd::FileDialog::new()
             .set_title("Select Encrypted Backup or Vault to Import")
-            .add_filter("MyPassKey Backups & Vaults", &["mpkbackup", "mpk", "enc"])
+            .add_filter("MyPassKey Backups & Vaults", &["mpkbackup", "mpk"])
             .add_filter("All Files", &["*"]);
         if let Some(parent) = self.vault_path.parent() {
             if parent.exists() {

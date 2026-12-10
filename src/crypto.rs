@@ -11,9 +11,7 @@ use argon2::{Algorithm, Argon2, Params, Version};
 use rand::{rngs::OsRng, RngCore};
 use zeroize::Zeroizing;
 
-/// Legacy v1 format magic (read-only compatibility; auto-upgraded to v2 on save).
-pub const VAULT_MAGIC_V1: &[u8; 8] = b"PMVLT01\0";
-/// Production v2 format magic (app-bound keyed Argon2id + AES-256-GCM AEAD).
+/// Production format magic (app-bound keyed Argon2id + AES-256-GCM AEAD).
 pub const VAULT_MAGIC_V2: &[u8; 8] = b"MPKEY02\0";
 /// Dedicated encrypted export / backup format magic (app-bound, unreadable outside MyPassKey).
 pub const BACKUP_MAGIC: &[u8; 8] = b"MPKBAK1\0";
@@ -46,7 +44,6 @@ const GCM_TAG_LEN: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeyDomain {
-    V1Legacy,
     V2AppBound,
     Backup,
 }
@@ -151,7 +148,6 @@ fn derive_key_for_domain(
             argon_params,
         )
         .map_err(|e| CryptoError::KdfFailed(e.to_string()))?,
-        KeyDomain::V1Legacy => Argon2::new(Algorithm::Argon2id, Version::V0x13, argon_params),
     };
 
     let mut key = Zeroizing::new([0u8; KEY_LEN]);
@@ -271,27 +267,26 @@ pub struct DecryptedBlob {
     pub key: Zeroizing<[u8; KEY_LEN]>,
     pub salt: [u8; SALT_LEN],
     pub params: KdfParams,
-    pub was_legacy_v1: bool,
 }
 
 /// Validates the vault header, derives the key, and decrypts + authenticates the payload.
-/// Transparently upgrades legacy v1 vaults to v2 app-bound encryption.
 pub fn decrypt_with_password(
     blob: &[u8],
     master_password: &str,
 ) -> Result<DecryptedBlob, CryptoError> {
     let header = parse_header(blob)?;
-    let domain = match blob.get(0..8) {
-        Some(m) if m == VAULT_MAGIC_V2 => KeyDomain::V2AppBound,
-        Some(m) if m == VAULT_MAGIC_V1 => KeyDomain::V1Legacy,
-        _ => {
-            return Err(CryptoError::InvalidFormat(
-                "File was not created by MyPassKey.",
-            ))
-        }
-    };
+    if blob.get(0..8) != Some(VAULT_MAGIC_V2.as_slice()) {
+        return Err(CryptoError::InvalidFormat(
+            "File was not created by MyPassKey.",
+        ));
+    }
 
-    let key = derive_key_for_domain(master_password, &header.salt, header.params, domain)?;
+    let key = derive_key_for_domain(
+        master_password,
+        &header.salt,
+        header.params,
+        KeyDomain::V2AppBound,
+    )?;
     let cipher = Aes256Gcm::new_from_slice(&*key).map_err(|_| CryptoError::DecryptionFailed)?;
 
     let plaintext = cipher
@@ -304,25 +299,11 @@ pub fn decrypt_with_password(
         )
         .map_err(|_| CryptoError::DecryptionFailed)?;
 
-    if domain == KeyDomain::V1Legacy {
-        let new_salt = generate_salt();
-        let new_params = KdfParams::default();
-        let new_key = derive_key(master_password, &new_salt, new_params)?;
-        return Ok(DecryptedBlob {
-            plaintext: Zeroizing::new(plaintext),
-            key: new_key,
-            salt: new_salt,
-            params: new_params,
-            was_legacy_v1: true,
-        });
-    }
-
     Ok(DecryptedBlob {
         plaintext: Zeroizing::new(plaintext),
         key,
         salt: header.salt,
         params: header.params,
-        was_legacy_v1: false,
     })
 }
 
@@ -341,7 +322,7 @@ pub fn encrypt_backup_with_password(
     seal_with_magic(*BACKUP_MAGIC, plaintext, &key, &salt, params)
 }
 
-/// Decrypts either a dedicated `.mpkbackup` export file OR an existing `.mpk`/`.enc` vault file
+/// Decrypts either a dedicated `.mpkbackup` export file OR an existing `.mpk` vault file
 /// using the required Master / Admin password.
 pub fn decrypt_backup_or_vault(
     blob: &[u8],
@@ -396,18 +377,16 @@ mod tests {
         assert_ne!(&encrypted, secret);
 
         // Plain Argon2id without the app-bound secret pepper must NOT derive the same key.
-        let plain_key = derive_key_for_domain(
-            "CorrectHorseBatteryStaple!",
-            &salt,
-            params,
-            KeyDomain::V1Legacy,
-        )
-        .unwrap();
-        assert_ne!(&*key, &*plain_key);
+        let plain_params =
+            Params::new(params.m_cost, params.t_cost, params.p_cost, Some(KEY_LEN)).unwrap();
+        let mut plain_key = [0u8; KEY_LEN];
+        Argon2::new(Algorithm::Argon2id, Version::V0x13, plain_params)
+            .hash_password_into(b"CorrectHorseBatteryStaple!", &salt, &mut plain_key)
+            .unwrap();
+        assert_ne!(&*key, &plain_key);
 
         let decrypted = decrypt_with_password(&encrypted, "CorrectHorseBatteryStaple!").unwrap();
         assert_eq!(&*decrypted.plaintext, secret);
-        assert!(!decrypted.was_legacy_v1);
 
         let wrong = decrypt_with_password(&encrypted, "WrongPassword");
         assert!(matches!(wrong, Err(CryptoError::DecryptionFailed)));

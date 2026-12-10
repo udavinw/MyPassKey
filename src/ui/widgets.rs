@@ -1080,7 +1080,7 @@ pub fn show_modal<R>(
         .title_bar(false)
         .order(spec.order)
         .collapsible(false)
-        .resizable(false)
+        .auto_sized()
         .movable(false)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .frame(

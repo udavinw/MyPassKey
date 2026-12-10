@@ -2,6 +2,5 @@
 /dist
 *.mpk
 *.mpkbackup
-*.enc
 *.tmp
 mypasskey.config.json

@@ -188,12 +188,12 @@ impl PasswordManagerApp {
 
             form_label(ui, "Notes", p);
             ui.add_sized(
-                [field_w, 72.0],
+                [field_w, 58.0],
                 TextEdit::multiline(&mut form.notes)
                     .hint_text("Recovery codes, security questions, PINs…")
-                    .desired_rows(3)
+                    .desired_rows(2)
                     .desired_width((field_w - 26.0).max(120.0))
-                    .margin(Margin::symmetric(12, 9)),
+                    .margin(Margin::symmetric(12, 8)),
             );
             ui.add_space(8.0);
             ui.checkbox(
@@ -1019,7 +1019,7 @@ impl PasswordManagerApp {
         if browse_clicked && !busy {
             let mut dlg = rfd::FileDialog::new()
                 .set_title("Select Encrypted Backup or Vault to Import")
-                .add_filter("MyPassKey Backups & Vaults", &["mpkbackup", "mpk", "enc"])
+                .add_filter("MyPassKey Backups & Vaults", &["mpkbackup", "mpk"])
                 .add_filter("All Files", &["*"]);
             if let Some(modal) = &self.import_modal {
                 if let Some(parent) = modal.src_path.parent() {

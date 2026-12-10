@@ -15,7 +15,6 @@ use crate::crypto::{
 use crate::model::{ThemeMode, VaultData};
 
 pub const VAULT_DEFAULT_FILENAME: &str = "vault.mpk";
-pub const VAULT_LEGACY_FILENAME: &str = "vault.enc";
 
 #[derive(Debug)]
 pub enum VaultError {
@@ -139,7 +138,7 @@ fn default_user_vault_dir() -> Option<PathBuf> {
 
 /// Resolves the initial vault path:
 /// 1. User's previously selected custom path (from `AppConfig`), if set.
-/// 2. Existing portable `vault.mpk` or legacy `vault.enc` next to the executable.
+/// 2. Existing portable `vault.mpk` next to the executable.
 /// 3. User-writable application data folder (`%APPDATA%\MyPassKey\vault.mpk`) so
 ///    installations in read-only directories like `Program Files` always work out of the box.
 pub fn resolve_initial_vault_path(cfg: &AppConfig) -> PathBuf {
@@ -155,21 +154,16 @@ pub fn resolve_initial_vault_path(cfg: &AppConfig) -> PathBuf {
         .and_then(|p| p.parent().map(Path::to_path_buf))
         .unwrap_or_else(|| PathBuf::from("."));
 
-    let portable_v2 = exe_dir.join(VAULT_DEFAULT_FILENAME);
-    if portable_v2.exists() {
-        return portable_v2;
-    }
-
-    let legacy = exe_dir.join(VAULT_LEGACY_FILENAME);
-    if legacy.exists() {
-        return legacy;
+    let portable = exe_dir.join(VAULT_DEFAULT_FILENAME);
+    if portable.exists() {
+        return portable;
     }
 
     if let Some(user_dir) = default_user_vault_dir() {
         return user_dir.join(VAULT_DEFAULT_FILENAME);
     }
 
-    portable_v2
+    portable
 }
 
 pub fn create_new_vault(path: &Path, master_password: &str) -> Result<UnlockedSession, VaultError> {
@@ -197,18 +191,12 @@ pub fn unlock_vault(path: &Path, master_password: &str) -> Result<UnlockedSessio
         .map_err(|e| VaultError::Serialization(format!("Vault data is corrupted: {e}")))?;
     data.normalize();
 
-    let session = UnlockedSession {
+    Ok(UnlockedSession {
         data,
         key: decrypted.key,
         salt: decrypted.salt,
         kdf_params: decrypted.params,
-    };
-
-    if decrypted.was_legacy_v1 {
-        let _ = save_session(path, &session);
-    }
-
-    Ok(session)
+    })
 }
 
 pub fn save_session(path: &Path, session: &UnlockedSession) -> Result<(), VaultError> {
@@ -254,7 +242,7 @@ pub fn export_encrypted_data(
     atomic_write_bytes(dest_path, &encrypted)
 }
 
-/// Decrypts an encrypted `.mpkbackup` (or `.mpk`/`.enc`) file using the required Master / Admin password.
+/// Decrypts an encrypted `.mpkbackup` (or `.mpk`) file using the required Master / Admin password.
 pub fn read_encrypted_import(
     src_path: &Path,
     admin_password: &str,
