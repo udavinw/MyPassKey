@@ -98,6 +98,10 @@ pub enum Icon {
     Device,
     Restore,
     Info,
+    CreditCard,
+    Wifi,
+    Terminal,
+    Tag,
 }
 
 /// Clean icon-only ghost button with smooth hover surface and tooltip.
@@ -560,6 +564,54 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                 vec![pt(0.38, 0.26), pt(0.18, 0.26), pt(0.18, 0.08)],
                 stroke,
             ));
+        }
+        Icon::CreditCard => {
+            painter.rect_stroke(
+                Rect::from_min_max(pt(0.12, 0.22), pt(0.88, 0.78)),
+                CornerRadius::same((w * 0.12) as u8),
+                stroke,
+                StrokeKind::Middle,
+            );
+            painter.line_segment([pt(0.14, 0.42), pt(0.86, 0.42)], stroke);
+            painter.line_segment([pt(0.24, 0.62), pt(0.44, 0.62)], stroke);
+        }
+        Icon::Wifi => {
+            let origin = pt(0.50, 0.78);
+            for rad in [0.22_f32, 0.38, 0.54] {
+                let mut arc = Vec::with_capacity(13);
+                for i in 0..=12 {
+                    let a = -0.78 * PI + (i as f32 / 12.0) * (0.56 * PI);
+                    arc.push(origin + vec2(a.cos(), a.sin()) * (w * rad));
+                }
+                painter.add(egui::Shape::line(arc, stroke));
+            }
+            painter.circle_filled(origin, (w * 0.065).max(1.5), color);
+        }
+        Icon::Terminal => {
+            painter.rect_stroke(
+                Rect::from_min_max(pt(0.12, 0.18), pt(0.88, 0.82)),
+                CornerRadius::same((w * 0.12) as u8),
+                stroke,
+                StrokeKind::Middle,
+            );
+            painter.add(egui::Shape::line(
+                vec![pt(0.28, 0.38), pt(0.44, 0.50), pt(0.28, 0.62)],
+                stroke,
+            ));
+            painter.line_segment([pt(0.52, 0.62), pt(0.72, 0.62)], stroke);
+        }
+        Icon::Tag => {
+            painter.add(egui::Shape::closed_line(
+                vec![
+                    pt(0.16, 0.16),
+                    pt(0.50, 0.16),
+                    pt(0.84, 0.50),
+                    pt(0.50, 0.84),
+                    pt(0.16, 0.50),
+                ],
+                stroke,
+            ));
+            painter.circle_filled(pt(0.34, 0.34), (w * 0.055).max(1.3), color);
         }
     }
 }

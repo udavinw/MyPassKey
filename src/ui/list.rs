@@ -8,7 +8,7 @@ use egui::{
     Rect, RichText, ScrollArea, Sense, Stroke, Vec2,
 };
 use mypasskey::browser::BrowserChoice;
-use mypasskey::model::{PasswordEntry, RECYCLE_BIN_RETENTION_DAYS};
+use mypasskey::model::{ItemKind, PasswordEntry, RECYCLE_BIN_RETENTION_DAYS};
 
 use crate::icons::{icon_button, paint_icon, Icon};
 use crate::theme::{bold_family, semibold_family, Palette, RADIUS_LG, RADIUS_MD};
@@ -36,6 +36,7 @@ struct ListActions {
     sort: Option<SortColumn>,
     new_entry: bool,
     set_browser: Option<BrowserChoice>,
+    set_kind_filter: Option<Option<ItemKind>>,
 }
 
 impl PasswordManagerApp {
@@ -113,6 +114,33 @@ impl PasswordManagerApp {
                                 }
                                 if matches!(browser_val, BrowserChoice::Custom(_)) {
                                     let _ = ui.selectable_label(true, browser_val.label());
+                                }
+                            });
+
+                        let kind_label = match self.kind_filter {
+                            None => "Type: All".to_owned(),
+                            Some(k) => format!("Type: {}", k.short_label()),
+                        };
+                        ComboBox::from_id_salt("toolbar_kind_picker")
+                            .selected_text(kind_label)
+                            .width(114.0)
+                            .show_ui(ui, |ui| {
+                                if ui
+                                    .selectable_label(self.kind_filter.is_none(), "All types")
+                                    .clicked()
+                                {
+                                    acts.set_kind_filter = Some(None);
+                                }
+                                for &kind in ItemKind::ALL {
+                                    if ui
+                                        .selectable_label(
+                                            self.kind_filter == Some(kind),
+                                            kind.label(),
+                                        )
+                                        .clicked()
+                                    {
+                                        acts.set_kind_filter = Some(Some(kind));
+                                    }
                                 }
                             });
 
@@ -407,6 +435,18 @@ impl PasswordManagerApp {
 
                     let mut title_right = title_rect.right() - 8.0;
                     if !is_bin {
+                        if entry.item_kind != ItemKind::Login {
+                            let (fg, bg) = Tone::Accent.colors(p);
+                            let r = paint_pill_right(
+                                ui.painter(),
+                                egui::pos2(title_right, title_rect.center().y),
+                                entry.item_kind.short_label(),
+                                None,
+                                fg,
+                                bg,
+                            );
+                            title_right = r.left() - 5.0;
+                        }
                         if self.health.is_weak(&entry.id) {
                             let (fg, bg) = Tone::Danger.colors(p);
                             let r = paint_pill_right(
@@ -459,17 +499,26 @@ impl PasswordManagerApp {
                     draw_cell_divider(ui.painter(), title_rect, p);
                     cx += w_title;
 
-                    // ---- Cell 2: User Name --------------------------------
+                    // ---- Cell 2: User Name / Primary Identifier -----------
                     let user_rect = Rect::from_min_size(
                         egui::pos2(cx, row_rect.top()),
                         Vec2::new(w_user, row_h),
                     );
                     let user_copy_key = format!("tbl_user_{}", entry.id);
                     let user_copied = self.is_recently_copied(&user_copy_key);
-                    let user_tip = if entry.username.is_empty() {
-                        "No username".to_owned()
+                    let (id_val, id_copy_label): (&str, &'static str) = match entry.item_kind {
+                        ItemKind::Login => (entry.username.as_str(), "Username"),
+                        ItemKind::ApiKey => (entry.username.as_str(), "Key ID"),
+                        ItemKind::PaymentCard => (entry.card.cardholder.as_str(), "Cardholder"),
+                        ItemKind::Wifi => (entry.wifi.ssid.as_str(), "SSID"),
+                        ItemKind::SecureNote => ("", "Secure note"),
+                    };
+                    let user_tip = if entry.item_kind == ItemKind::SecureNote {
+                        "Encrypted Secure Note\nDouble-click to view details".to_owned()
+                    } else if id_val.is_empty() {
+                        format!("No {id_copy_label}")
                     } else {
-                        format!("{}\nDouble-click to copy username", entry.username)
+                        format!("{id_val}\nDouble-click to copy {id_copy_label}")
                     };
                     let user_resp = ui
                         .interact(
@@ -477,17 +526,21 @@ impl PasswordManagerApp {
                             ui.id().with("tbl_user").with(&entry.id),
                             Sense::click(),
                         )
-                        .on_hover_cursor(if entry.username.is_empty() {
-                            egui::CursorIcon::Default
-                        } else {
-                            egui::CursorIcon::PointingHand
-                        })
+                        .on_hover_cursor(
+                            if entry.item_kind == ItemKind::SecureNote || !id_val.is_empty() {
+                                egui::CursorIcon::PointingHand
+                            } else {
+                                egui::CursorIcon::Default
+                            },
+                        )
                         .on_hover_text(user_tip);
                     if user_resp.double_clicked() {
                         acts.select = Some(entry.id.clone());
-                        if !entry.username.is_empty() {
+                        if entry.item_kind == ItemKind::SecureNote {
+                            acts.view = Some(entry.id.clone());
+                        } else if !id_val.is_empty() {
                             acts.copy =
-                                Some((entry.username.clone(), "Username", false, user_copy_key));
+                                Some((id_val.to_owned(), id_copy_label, false, user_copy_key));
                         }
                     } else if user_resp.clicked() {
                         acts.select = Some(entry.id.clone());
@@ -495,10 +548,12 @@ impl PasswordManagerApp {
 
                     let (u_text, u_col) = if user_copied {
                         ("Copied!", p.success)
-                    } else if entry.username.is_empty() {
+                    } else if entry.item_kind == ItemKind::SecureNote {
+                        ("Secure Note", p.text_muted)
+                    } else if id_val.is_empty() {
                         ("—", p.text_muted)
                     } else {
-                        (entry.username.as_str(), p.text_primary)
+                        (id_val, p.text_primary)
                     };
                     paint_text_truncated(
                         ui.painter(),
@@ -518,13 +573,41 @@ impl PasswordManagerApp {
                     draw_cell_divider(ui.painter(), user_rect, p);
                     cx += w_user;
 
-                    // ---- Cell 3: Password ---------------------------------
+                    // ---- Cell 3: Password / Primary Secret ----------------
                     let pass_rect = Rect::from_min_size(
                         egui::pos2(cx, row_rect.top()),
                         Vec2::new(w_pass, row_h),
                     );
                     let pass_copy_key = format!("tbl_pass_{}", entry.id);
                     let pass_copied = self.is_recently_copied(&pass_copy_key);
+                    let (secret_val, secret_label, secret_display): (&str, &'static str, String) =
+                        match entry.item_kind {
+                            ItemKind::PaymentCard => (
+                                entry.card.number.as_str(),
+                                "Card number",
+                                entry.card.masked_number(),
+                            ),
+                            ItemKind::SecureNote => ("", "Secure note", String::new()),
+                            ItemKind::Login | ItemKind::Wifi | ItemKind::ApiKey => (
+                                entry.password.as_str(),
+                                if entry.item_kind == ItemKind::ApiKey {
+                                    "Secret key"
+                                } else {
+                                    "Password"
+                                },
+                                if entry.password.is_empty() {
+                                    String::new()
+                                } else {
+                                    "••••••••".to_owned()
+                                },
+                            ),
+                        };
+                    let has_secret = !secret_val.is_empty();
+                    let pass_tip = if has_secret {
+                        format!("Double-click to copy {secret_label}")
+                    } else {
+                        "Double-click to view details".to_owned()
+                    };
                     let pass_resp = ui
                         .interact(
                             pass_rect,
@@ -532,21 +615,32 @@ impl PasswordManagerApp {
                             Sense::click(),
                         )
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text("Double-click to copy password");
+                        .on_hover_text(pass_tip);
                     if pass_resp.double_clicked() {
                         acts.select = Some(entry.id.clone());
-                        acts.copy = Some((entry.password.clone(), "Password", true, pass_copy_key));
+                        if has_secret {
+                            acts.copy =
+                                Some((secret_val.to_owned(), secret_label, true, pass_copy_key));
+                        } else {
+                            acts.view = Some(entry.id.clone());
+                        }
                     } else if pass_resp.clicked() {
                         acts.select = Some(entry.id.clone());
                     }
 
                     let (p_text, p_font, p_col) = if pass_copied {
                         ("Copied!", FontId::new(13.0, semibold_family()), p.success)
+                    } else if has_secret {
+                        (
+                            secret_display.as_str(),
+                            FontId::new(13.0, FontFamily::Monospace),
+                            p.text_secondary,
+                        )
                     } else {
                         (
-                            "••••••••",
-                            FontId::new(13.5, FontFamily::Monospace),
-                            p.text_secondary,
+                            "—",
+                            FontId::new(13.0, FontFamily::Proportional),
+                            p.text_muted,
                         )
                     };
                     paint_text_truncated(
@@ -560,14 +654,32 @@ impl PasswordManagerApp {
                     draw_cell_divider(ui.painter(), pass_rect, p);
                     cx += w_pass;
 
-                    // ---- Cell 4: URL --------------------------------------
+                    // ---- Cell 4: URL / Metadata ---------------------------
                     let url_rect = Rect::from_min_size(
                         egui::pos2(cx, row_rect.top()),
                         Vec2::new(w_url, row_h),
                     );
                     let has_url = !entry.url.trim().is_empty();
+                    let meta_url_display = match entry.item_kind {
+                        ItemKind::Login | ItemKind::ApiKey => None,
+                        ItemKind::PaymentCard => {
+                            let b = entry.card.brand.trim();
+                            let e = entry.card.expiry.trim();
+                            match (b.is_empty(), e.is_empty()) {
+                                (false, false) => Some(format!("{b} · {e}")),
+                                (false, true) => Some(b.to_owned()),
+                                (true, false) => Some(format!("Exp {e}")),
+                                (true, true) => None,
+                            }
+                        }
+                        ItemKind::Wifi => (!entry.wifi.security.trim().is_empty())
+                            .then(|| entry.wifi.security.clone()),
+                        ItemKind::SecureNote => None,
+                    };
                     let url_tip = if has_url {
                         format!("{}\nDouble-click to open in {browser_short}", entry.url)
+                    } else if let Some(ref meta) = meta_url_display {
+                        format!("{meta}\nDouble-click to view details")
                     } else {
                         "No URL".to_owned()
                     };
@@ -577,7 +689,7 @@ impl PasswordManagerApp {
                             ui.id().with("tbl_url").with(&entry.id),
                             Sense::click(),
                         )
-                        .on_hover_cursor(if has_url {
+                        .on_hover_cursor(if has_url || meta_url_display.is_some() {
                             egui::CursorIcon::PointingHand
                         } else {
                             egui::CursorIcon::Default
@@ -587,6 +699,8 @@ impl PasswordManagerApp {
                         acts.select = Some(entry.id.clone());
                         if has_url {
                             acts.open_url = Some(entry.url.clone());
+                        } else if meta_url_display.is_some() {
+                            acts.view = Some(entry.id.clone());
                         }
                     } else if url_resp.clicked() {
                         acts.select = Some(entry.id.clone());
@@ -594,6 +708,8 @@ impl PasswordManagerApp {
 
                     let (url_txt, url_col) = if has_url {
                         (entry.url.as_str(), p.accent_text)
+                    } else if let Some(ref meta) = meta_url_display {
+                        (meta.as_str(), p.text_secondary)
                     } else {
                         ("—", p.text_muted)
                     };
@@ -610,7 +726,7 @@ impl PasswordManagerApp {
                     }
                     cx += w_url;
 
-                    // ---- Cell 5: Notes / Expires --------------------------
+                    // ---- Cell 5: Notes / Tags / Expires -------------------
                     let notes_resp_opt = if show_notes {
                         let notes_rect = Rect::from_min_size(
                             egui::pos2(cx, row_rect.top()),
@@ -628,12 +744,32 @@ impl PasswordManagerApp {
                             (label, tip, col)
                         } else {
                             let flat = entry.notes.replace(['\r', '\n'], " ");
-                            let tip = if flat.trim().is_empty() {
-                                "Double-click to view details".to_owned()
+                            let tags_str = entry
+                                .tags
+                                .iter()
+                                .map(|t| format!("#{t}"))
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            if !flat.trim().is_empty() {
+                                let tip = if tags_str.is_empty() {
+                                    format!("{}\nDouble-click to view details", entry.notes)
+                                } else {
+                                    format!(
+                                        "{}\nTags: {tags_str}\nDouble-click to view details",
+                                        entry.notes
+                                    )
+                                };
+                                (flat, tip, p.text_secondary)
+                            } else if !tags_str.is_empty() {
+                                let tip = format!("Tags: {tags_str}\nDouble-click to view details");
+                                (tags_str, tip, p.accent_text)
                             } else {
-                                format!("{}\nDouble-click to view details", entry.notes)
-                            };
-                            (flat, tip, p.text_secondary)
+                                (
+                                    String::new(),
+                                    "Double-click to view details".to_owned(),
+                                    p.text_secondary,
+                                )
+                            }
                         };
 
                         let notes_resp = ui
@@ -712,6 +848,13 @@ impl PasswordManagerApp {
                 "Star an item to pin it here for quick access.",
                 false,
             ),
+            CategoryFilter::Tag(_) => (
+                Icon::Tag,
+                Tone::Accent,
+                "No items with this tag",
+                "Add tags when creating or editing any item to group entries across categories.",
+                true,
+            ),
             _ => (
                 Icon::Key,
                 Tone::Accent,
@@ -756,6 +899,9 @@ impl PasswordManagerApp {
         }
         if let Some(browser) = acts.set_browser {
             self.set_preferred_browser(browser);
+        }
+        if let Some(kind_filter) = acts.set_kind_filter {
+            self.kind_filter = kind_filter;
         }
         if let Some(col) = acts.sort {
             self.toggle_sort(col);
@@ -942,7 +1088,7 @@ impl PasswordManagerApp {
                                 );
                                 ui.label(
                                     RichText::new(
-                                        "Search covers titles, usernames, websites, categories and notes.",
+                                        "Search covers titles, usernames, tags, item types, custom fields and notes.",
                                     )
                                     .size(11.5)
                                     .color(p.text_muted),
@@ -1008,35 +1154,67 @@ impl PasswordManagerApp {
                                     {
                                         act_open_url = Some(entry.url.clone());
                                     }
-                                    let pw_key = format!("srch_p_{}", entry.id);
-                                    let (ic, tint) = if self.is_recently_copied(&pw_key) {
-                                        (Icon::Check, p.success)
-                                    } else {
-                                        (Icon::Key, p.text_secondary)
+                                    let (primary_secret, secret_tip) = match entry.item_kind {
+                                        ItemKind::PaymentCard => {
+                                            (entry.card.number.as_str(), "Copy card number")
+                                        }
+                                        ItemKind::SecureNote => {
+                                            (entry.notes.as_str(), "Copy note")
+                                        }
+                                        _ => (entry.password.as_str(), "Copy password"),
                                     };
-                                    if icon_button(&mut child, ic, "Copy password", 30.0, tint, p.bg_hover)
-                                        .clicked()
-                                    {
-                                        act_copy = Some((
-                                            entry.password.clone(),
-                                            "Password",
-                                            true,
-                                            pw_key,
-                                        ));
+                                    if !primary_secret.is_empty() {
+                                        let pw_key = format!("srch_p_{}", entry.id);
+                                        let (ic, tint) = if self.is_recently_copied(&pw_key) {
+                                            (Icon::Check, p.success)
+                                        } else {
+                                            (Icon::Key, p.text_secondary)
+                                        };
+                                        if icon_button(&mut child, ic, secret_tip, 30.0, tint, p.bg_hover)
+                                            .clicked()
+                                        {
+                                            act_copy = Some((
+                                                primary_secret.to_owned(),
+                                                match entry.item_kind {
+                                                    ItemKind::PaymentCard => "Card number",
+                                                    ItemKind::SecureNote => "Secure note",
+                                                    _ => "Password",
+                                                },
+                                                true,
+                                                pw_key,
+                                            ));
+                                        }
                                     }
-                                    if !entry.username.is_empty() {
+                                    let (primary_id, id_tip, id_lbl) = match entry.item_kind {
+                                        ItemKind::Wifi => {
+                                            (entry.wifi.ssid.as_str(), "Copy SSID", "SSID")
+                                        }
+                                        ItemKind::PaymentCard => (
+                                            entry.card.cardholder.as_str(),
+                                            "Copy cardholder",
+                                            "Cardholder",
+                                        ),
+                                        ItemKind::ApiKey => {
+                                            (entry.username.as_str(), "Copy Key ID", "Key ID")
+                                        }
+                                        ItemKind::Login => {
+                                            (entry.username.as_str(), "Copy username", "Username")
+                                        }
+                                        ItemKind::SecureNote => ("", "", ""),
+                                    };
+                                    if !primary_id.is_empty() {
                                         let u_key = format!("srch_u_{}", entry.id);
                                         let (ic, tint) = if self.is_recently_copied(&u_key) {
                                             (Icon::Check, p.success)
                                         } else {
                                             (Icon::User, p.text_secondary)
                                         };
-                                        if icon_button(&mut child, ic, "Copy username", 30.0, tint, p.bg_hover)
+                                        if icon_button(&mut child, ic, id_tip, 30.0, tint, p.bg_hover)
                                             .clicked()
                                         {
                                             act_copy = Some((
-                                                entry.username.clone(),
-                                                "Username",
+                                                primary_id.to_owned(),
+                                                id_lbl,
                                                 false,
                                                 u_key,
                                             ));
@@ -1046,10 +1224,19 @@ impl PasswordManagerApp {
 
                                     let text_left = av.right() + 12.0;
                                     // Category pill to the right of the title block.
+                                    let pill_text = if entry.item_kind == ItemKind::Login {
+                                        entry.category.clone()
+                                    } else {
+                                        format!(
+                                            "{} · {}",
+                                            entry.item_kind.short_label(),
+                                            entry.category
+                                        )
+                                    };
                                     let pill = paint_pill_right(
                                         ui.painter(),
                                         egui::pos2(actions_left - 8.0, row_rect.center().y),
-                                        &entry.category,
+                                        &pill_text,
                                         None,
                                         p.text_muted,
                                         p.bg_hover,
@@ -1063,12 +1250,41 @@ impl PasswordManagerApp {
                                         FontId::new(13.5, semibold_family()),
                                         p.text_primary,
                                     );
-                                    let sub = match (entry.username.is_empty(), domain_of(&entry.url)) {
-                                        (false, Some(d)) => format!("{}  ·  {d}", entry.username),
-                                        (false, None) => entry.username.clone(),
-                                        (true, Some(d)) => d,
-                                        (true, None) => {
+                                    let sub = match entry.item_kind {
+                                        ItemKind::PaymentCard => {
+                                            let m = entry.card.masked_number();
+                                            if entry.card.cardholder.is_empty() {
+                                                m
+                                            } else if m.is_empty() {
+                                                entry.card.cardholder.clone()
+                                            } else {
+                                                format!("{}  ·  {m}", entry.card.cardholder)
+                                            }
+                                        }
+                                        ItemKind::Wifi => {
+                                            if entry.wifi.security.is_empty() {
+                                                entry.wifi.ssid.clone()
+                                            } else {
+                                                format!(
+                                                    "{}  ·  {}",
+                                                    entry.wifi.ssid, entry.wifi.security
+                                                )
+                                            }
+                                        }
+                                        ItemKind::SecureNote => {
                                             entry.notes.replace(['\r', '\n'], " ")
+                                        }
+                                        ItemKind::Login | ItemKind::ApiKey => {
+                                            match (entry.username.is_empty(), domain_of(&entry.url)) {
+                                                (false, Some(d)) => {
+                                                    format!("{}  ·  {d}", entry.username)
+                                                }
+                                                (false, None) => entry.username.clone(),
+                                                (true, Some(d)) => d,
+                                                (true, None) => {
+                                                    entry.notes.replace(['\r', '\n'], " ")
+                                                }
+                                            }
                                         }
                                     };
                                     paint_text_truncated(
@@ -1147,23 +1363,107 @@ fn entry_context_menu(
     acts: &mut ListActions,
 ) {
     ui.set_min_width(190.0);
-    if !entry.username.is_empty() && ui.button("Copy username").clicked() {
-        acts.copy = Some((
-            entry.username.clone(),
-            "Username",
-            false,
-            format!("ctx_u_{}", entry.id),
-        ));
-        ui.close_menu();
-    }
-    if ui.button("Copy password").clicked() {
-        acts.copy = Some((
-            entry.password.clone(),
-            "Password",
-            true,
-            format!("ctx_p_{}", entry.id),
-        ));
-        ui.close_menu();
+    match entry.item_kind {
+        ItemKind::Login => {
+            if !entry.username.is_empty() && ui.button("Copy username").clicked() {
+                acts.copy = Some((
+                    entry.username.clone(),
+                    "Username",
+                    false,
+                    format!("ctx_u_{}", entry.id),
+                ));
+                ui.close_menu();
+            }
+            if !entry.password.is_empty() && ui.button("Copy password").clicked() {
+                acts.copy = Some((
+                    entry.password.clone(),
+                    "Password",
+                    true,
+                    format!("ctx_p_{}", entry.id),
+                ));
+                ui.close_menu();
+            }
+        }
+        ItemKind::SecureNote => {
+            if !entry.notes.is_empty() && ui.button("Copy note").clicked() {
+                acts.copy = Some((
+                    entry.notes.clone(),
+                    "Secure note",
+                    true,
+                    format!("ctx_n_{}", entry.id),
+                ));
+                ui.close_menu();
+            }
+        }
+        ItemKind::PaymentCard => {
+            if !entry.card.number.is_empty() && ui.button("Copy card number").clicked() {
+                acts.copy = Some((
+                    entry.card.number.clone(),
+                    "Card number",
+                    true,
+                    format!("ctx_cn_{}", entry.id),
+                ));
+                ui.close_menu();
+            }
+            if !entry.card.cvv.is_empty() && ui.button("Copy CVV").clicked() {
+                acts.copy = Some((
+                    entry.card.cvv.clone(),
+                    "CVV",
+                    true,
+                    format!("ctx_cvv_{}", entry.id),
+                ));
+                ui.close_menu();
+            }
+        }
+        ItemKind::Wifi => {
+            if !entry.wifi.ssid.is_empty() && ui.button("Copy SSID").clicked() {
+                acts.copy = Some((
+                    entry.wifi.ssid.clone(),
+                    "SSID",
+                    false,
+                    format!("ctx_ssid_{}", entry.id),
+                ));
+                ui.close_menu();
+            }
+            if !entry.password.is_empty() && ui.button("Copy Wi-Fi password").clicked() {
+                acts.copy = Some((
+                    entry.password.clone(),
+                    "Password",
+                    true,
+                    format!("ctx_wp_{}", entry.id),
+                ));
+                ui.close_menu();
+            }
+        }
+        ItemKind::ApiKey => {
+            if !entry.username.is_empty() && ui.button("Copy Key ID").clicked() {
+                acts.copy = Some((
+                    entry.username.clone(),
+                    "Key ID",
+                    false,
+                    format!("ctx_kid_{}", entry.id),
+                ));
+                ui.close_menu();
+            }
+            if !entry.password.is_empty() && ui.button("Copy secret key").clicked() {
+                acts.copy = Some((
+                    entry.password.clone(),
+                    "Secret key",
+                    true,
+                    format!("ctx_sk_{}", entry.id),
+                ));
+                ui.close_menu();
+            }
+            if !entry.api_key.public_key.is_empty() && ui.button("Copy public key").clicked() {
+                acts.copy = Some((
+                    entry.api_key.public_key.clone(),
+                    "Public key",
+                    false,
+                    format!("ctx_pk_{}", entry.id),
+                ));
+                ui.close_menu();
+            }
+        }
     }
     if !entry.url.is_empty() && ui.button(format!("Open in {browser_short}")).clicked() {
         acts.open_url = Some(entry.url.clone());

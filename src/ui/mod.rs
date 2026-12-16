@@ -18,7 +18,10 @@ use egui::{
     Align2, CornerRadius, FontId, Frame, Id, Key, Margin, Modifiers, RichText, Sense, Stroke, Vec2,
 };
 use mypasskey::browser::{detect_installed_browsers, open_url_in_browser, BrowserChoice};
-use mypasskey::model::{PasswordEntry, ThemeMode, VaultData};
+use mypasskey::model::{
+    normalize_tags, ApiKeyDetails, CardDetails, CustomField, ItemKind, PasswordEntry, ThemeMode,
+    VaultData, WifiDetails,
+};
 use mypasskey::password_gen::{
     evaluate_strength, generate_password, GeneratorOptions, StrengthLevel,
 };
@@ -37,6 +40,7 @@ pub(super) enum CategoryFilter {
     All,
     Favorites,
     Category(String),
+    Tag(String),
     Weak,
     Reused,
     RecycleBin,
@@ -48,6 +52,7 @@ impl CategoryFilter {
             Self::All => "All Items".to_owned(),
             Self::Favorites => "Favorites".to_owned(),
             Self::Category(c) => c.clone(),
+            Self::Tag(t) => format!("#{t}"),
             Self::Weak => "Weak Passwords".to_owned(),
             Self::Reused => "Reused Passwords".to_owned(),
             Self::RecycleBin => "Recycle Bin".to_owned(),
@@ -80,6 +85,9 @@ impl VaultHealth {
         let mut groups: HashMap<&str, Vec<&str>> = HashMap::new();
         let mut active_total = 0;
         for e in data.entries.iter().filter(|e| !e.is_deleted()) {
+            if !e.item_kind.checks_password_health() {
+                continue;
+            }
             active_total += 1;
             if e.password.is_empty() {
                 continue;
@@ -199,12 +207,26 @@ pub(super) struct SplashState {
 #[derive(Default)]
 pub(super) struct EntryForm {
     pub(super) editing_id: Option<String>,
+    pub(super) item_kind: ItemKind,
     pub(super) title: String,
     pub(super) username: String,
     pub(super) password: String,
     pub(super) url: String,
     pub(super) category: String,
     pub(super) notes: String,
+    pub(super) tags: Vec<String>,
+    pub(super) tag_input: String,
+    pub(super) custom_fields: Vec<CustomField>,
+    pub(super) cardholder: String,
+    pub(super) card_number: String,
+    pub(super) card_expiry: String,
+    pub(super) card_cvv: String,
+    pub(super) card_brand: String,
+    pub(super) show_card_number: bool,
+    pub(super) show_card_cvv: bool,
+    pub(super) wifi_ssid: String,
+    pub(super) wifi_security: String,
+    pub(super) api_public_key: String,
     pub(super) favorite: bool,
     pub(super) show_password: bool,
     pub(super) show_inline_generator: bool,
@@ -214,12 +236,32 @@ pub(super) struct EntryForm {
 
 impl EntryForm {
     pub(super) fn clear_secure(&mut self) {
+        self.item_kind = ItemKind::Login;
         self.title.zeroize();
         self.username.zeroize();
         self.password.zeroize();
         self.url.zeroize();
         self.category.zeroize();
         self.notes.zeroize();
+        for t in &mut self.tags {
+            t.zeroize();
+        }
+        self.tags.clear();
+        self.tag_input.zeroize();
+        for f in &mut self.custom_fields {
+            f.zeroize();
+        }
+        self.custom_fields.clear();
+        self.cardholder.zeroize();
+        self.card_number.zeroize();
+        self.card_expiry.zeroize();
+        self.card_cvv.zeroize();
+        self.card_brand.zeroize();
+        self.show_card_number = false;
+        self.show_card_cvv = false;
+        self.wifi_ssid.zeroize();
+        self.wifi_security.zeroize();
+        self.api_public_key.zeroize();
         self.editing_id = None;
         self.favorite = false;
         self.show_password = false;
@@ -231,12 +273,30 @@ impl EntryForm {
     pub(super) fn from_entry(entry: &PasswordEntry) -> Self {
         Self {
             editing_id: Some(entry.id.clone()),
+            item_kind: entry.item_kind,
             title: entry.title.clone(),
             username: entry.username.clone(),
             password: entry.password.clone(),
             url: entry.url.clone(),
             category: entry.category.clone(),
             notes: entry.notes.clone(),
+            tags: entry.tags.clone(),
+            tag_input: String::new(),
+            custom_fields: entry.custom_fields.clone(),
+            cardholder: entry.card.cardholder.clone(),
+            card_number: entry.card.number.clone(),
+            card_expiry: entry.card.expiry.clone(),
+            card_cvv: entry.card.cvv.clone(),
+            card_brand: entry.card.brand.clone(),
+            show_card_number: false,
+            show_card_cvv: false,
+            wifi_ssid: entry.wifi.ssid.clone(),
+            wifi_security: if entry.wifi.security.is_empty() {
+                "WPA3".to_owned()
+            } else {
+                entry.wifi.security.clone()
+            },
+            api_public_key: entry.api_key.public_key.clone(),
             favorite: entry.favorite,
             show_password: false,
             show_inline_generator: false,
@@ -245,14 +305,40 @@ impl EntryForm {
         }
     }
 
-    pub(super) fn new_with_category(category: String, initial_password: String) -> Self {
+    pub(super) fn new_with_category(
+        category: String,
+        initial_password: String,
+        initial_kind: ItemKind,
+        initial_tag: Option<String>,
+    ) -> Self {
+        let tags = initial_tag.into_iter().collect();
+        let password = if matches!(initial_kind, ItemKind::Login | ItemKind::Wifi) {
+            initial_password
+        } else {
+            String::new()
+        };
         Self {
+            item_kind: initial_kind,
             category,
-            password: initial_password,
+            password,
+            tags,
+            wifi_security: "WPA3".to_owned(),
             show_password: true,
             needs_title_focus: true,
             ..Self::default()
         }
+    }
+
+    pub(super) fn add_tags_from_input(&mut self) {
+        let parts: Vec<String> = self
+            .tag_input
+            .split([',', ';'])
+            .map(|s| s.trim().to_owned())
+            .collect();
+        let mut combined = self.tags.clone();
+        combined.extend(parts);
+        self.tags = normalize_tags(&combined);
+        self.tag_input.clear();
     }
 }
 
@@ -356,6 +442,7 @@ pub struct PasswordManagerApp {
     pub(super) pending_import: Option<PendingImportTask>,
 
     pub(super) filter: CategoryFilter,
+    pub(super) kind_filter: Option<ItemKind>,
     pub(super) search_query: String,
     pub(super) focus_search_requested: bool,
     pub(super) search_dropdown_open: bool,
@@ -368,6 +455,9 @@ pub struct PasswordManagerApp {
     pub(super) selected_entry_id: Option<String>,
     pub(super) scroll_selected_into_view: bool,
     pub(super) reveal_preview_password: bool,
+    pub(super) reveal_card_number: bool,
+    pub(super) reveal_card_cvv: bool,
+    pub(super) revealed_custom_fields: HashSet<usize>,
     pub(super) history_expanded: bool,
     pub(super) revealed_history_indices: HashSet<usize>,
     pub(super) confirm_clear_history: bool,
@@ -436,6 +526,7 @@ impl PasswordManagerApp {
             pending_export: None,
             pending_import: None,
             filter: CategoryFilter::All,
+            kind_filter: None,
             search_query: String::new(),
             focus_search_requested: false,
             search_dropdown_open: false,
@@ -448,6 +539,9 @@ impl PasswordManagerApp {
             selected_entry_id: None,
             scroll_selected_into_view: false,
             reveal_preview_password: false,
+            reveal_card_number: false,
+            reveal_card_cvv: false,
+            revealed_custom_fields: HashSet::new(),
             history_expanded: false,
             revealed_history_indices: HashSet::new(),
             confirm_clear_history: false,
@@ -842,15 +936,28 @@ impl PasswordManagerApp {
                 .and_then(|s| s.data.categories.first().cloned())
                 .unwrap_or_else(|| "Personal".to_owned()),
         };
+        let initial_tag = match &self.filter {
+            CategoryFilter::Tag(tag) => Some(tag.clone()),
+            _ => None,
+        };
+        let initial_kind = self.kind_filter.unwrap_or(ItemKind::Login);
         let initial_password = generate_password(&self.generator_opts);
         self.viewing_entry_id = None;
-        self.editor_form = Some(EntryForm::new_with_category(default_cat, initial_password));
+        self.editor_form = Some(EntryForm::new_with_category(
+            default_cat,
+            initial_password,
+            initial_kind,
+            initial_tag,
+        ));
         self.pending_delete = None;
         self.drawer_open = false;
     }
 
     pub(super) fn reset_detail_view_state(&mut self) {
         self.reveal_preview_password = false;
+        self.reveal_card_number = false;
+        self.reveal_card_cvv = false;
+        self.revealed_custom_fields.clear();
         self.history_expanded = false;
         self.revealed_history_indices.clear();
         self.confirm_clear_history = false;
@@ -872,6 +979,7 @@ impl PasswordManagerApp {
         self.search_dropdown_open = false;
         if !self.filtered_entries().iter().any(|e| e.id == id) {
             self.filter = CategoryFilter::All;
+            self.kind_filter = None;
         }
         self.open_view_entry(id);
     }
@@ -951,44 +1059,133 @@ impl PasswordManagerApp {
             return;
         };
 
+        if !form.tag_input.trim().is_empty() {
+            form.add_tags_from_input();
+        }
+
+        let item_kind = form.item_kind;
         let title = form.title.trim().to_owned();
         if title.is_empty() {
             form.error = Some("Please enter a title.".to_owned());
             return;
         }
-        if form.password.is_empty() {
+        if item_kind == ItemKind::Login && form.password.is_empty() {
             form.error = Some("Please enter or generate a password.".to_owned());
             return;
         }
+        if item_kind == ItemKind::PaymentCard && form.card_number.trim().is_empty() {
+            form.error = Some("Please enter a card number.".to_owned());
+            return;
+        }
+        if item_kind == ItemKind::Wifi && form.wifi_ssid.trim().is_empty() {
+            form.error = Some("Please enter a Wi-Fi network name (SSID).".to_owned());
+            return;
+        }
 
-        let username = form.username.trim().to_owned();
-        let password = form.password.clone();
-        let url = form.url.trim().to_owned();
+        let username = match item_kind {
+            ItemKind::Login | ItemKind::ApiKey => form.username.trim().to_owned(),
+            _ => String::new(),
+        };
+        let password = match item_kind {
+            ItemKind::Login | ItemKind::Wifi | ItemKind::ApiKey => form.password.clone(),
+            ItemKind::SecureNote | ItemKind::PaymentCard => String::new(),
+        };
+        let url = match item_kind {
+            ItemKind::Login | ItemKind::ApiKey => form.url.trim().to_owned(),
+            _ => String::new(),
+        };
         let category = if form.category.trim().is_empty() {
             "Personal".to_owned()
         } else {
             form.category.trim().to_owned()
         };
         let notes = form.notes.clone();
+        let tags = normalize_tags(&form.tags);
+        let custom_fields: Vec<CustomField> = form
+            .custom_fields
+            .iter()
+            .filter_map(|f| {
+                let lbl = f.label.trim();
+                let val = f.value.trim();
+                if lbl.is_empty() && val.is_empty() {
+                    return None;
+                }
+                Some(CustomField {
+                    label: if lbl.is_empty() {
+                        "Custom field".to_owned()
+                    } else {
+                        lbl.to_owned()
+                    },
+                    value: f.value.clone(),
+                    hidden: f.hidden,
+                })
+            })
+            .collect();
+        let card = if item_kind == ItemKind::PaymentCard {
+            CardDetails {
+                cardholder: form.cardholder.trim().to_owned(),
+                number: form.card_number.trim().to_owned(),
+                expiry: form.card_expiry.trim().to_owned(),
+                cvv: form.card_cvv.trim().to_owned(),
+                brand: form.card_brand.trim().to_owned(),
+            }
+        } else {
+            CardDetails::default()
+        };
+        let wifi = if item_kind == ItemKind::Wifi {
+            WifiDetails {
+                ssid: form.wifi_ssid.trim().to_owned(),
+                security: if form.wifi_security.trim().is_empty() {
+                    "WPA3".to_owned()
+                } else {
+                    form.wifi_security.trim().to_owned()
+                },
+            }
+        } else {
+            WifiDetails::default()
+        };
+        let api_key = if item_kind == ItemKind::ApiKey {
+            ApiKeyDetails {
+                public_key: form.api_public_key.trim().to_owned(),
+            }
+        } else {
+            ApiKeyDetails::default()
+        };
         let favorite = form.favorite;
         let editing_id = form.editing_id.clone();
 
         let saved_id = if let Some(session) = &mut self.session {
             if let Some(id) = editing_id {
                 if let Some(existing) = session.data.entries.iter_mut().find(|e| e.id == id) {
+                    existing.item_kind = item_kind;
                     existing.title = title;
                     existing.username = username;
-                    existing.update_password(password);
+                    if password.is_empty() {
+                        existing.password.zeroize();
+                    } else {
+                        existing.update_password(password);
+                    }
                     existing.url = url;
                     existing.category = category;
                     existing.notes = notes;
+                    existing.tags = tags;
+                    existing.custom_fields = custom_fields;
+                    existing.card = card;
+                    existing.wifi = wifi;
+                    existing.api_key = api_key;
                     existing.favorite = favorite;
                     existing.touch();
                 }
                 id
             } else {
-                let entry =
+                let mut entry =
                     PasswordEntry::new(title, username, password, url, category, notes, favorite);
+                entry.item_kind = item_kind;
+                entry.tags = tags;
+                entry.custom_fields = custom_fields;
+                entry.card = card;
+                entry.wifi = wifi;
+                entry.api_key = api_key;
                 let id = entry.id.clone();
                 session.data.entries.push(entry);
                 id
@@ -1110,6 +1307,7 @@ impl PasswordManagerApp {
         self.search_dropdown_open = false;
         self.search_highlight_idx = 0;
         self.search_bar_rect = None;
+        self.kind_filter = None;
         self.selected_entry_id = None;
         self.reset_detail_view_state();
         self.pending_delete = None;
@@ -1521,15 +1719,20 @@ impl PasswordManagerApp {
             .data
             .entries
             .iter()
-            .filter(|e| match &self.filter {
-                CategoryFilter::RecycleBin => e.is_deleted(),
-                CategoryFilter::All => !e.is_deleted(),
-                CategoryFilter::Favorites => !e.is_deleted() && e.favorite,
-                CategoryFilter::Category(cat) => {
-                    !e.is_deleted() && e.category.eq_ignore_ascii_case(cat)
-                }
-                CategoryFilter::Weak => !e.is_deleted() && self.health.is_weak(&e.id),
-                CategoryFilter::Reused => !e.is_deleted() && self.health.reuse_count(&e.id) > 0,
+            .filter(|e| {
+                let matches_scope = match &self.filter {
+                    CategoryFilter::RecycleBin => e.is_deleted(),
+                    CategoryFilter::All => !e.is_deleted(),
+                    CategoryFilter::Favorites => !e.is_deleted() && e.favorite,
+                    CategoryFilter::Category(cat) => {
+                        !e.is_deleted() && e.category.eq_ignore_ascii_case(cat)
+                    }
+                    CategoryFilter::Tag(tag) => !e.is_deleted() && e.has_tag(tag),
+                    CategoryFilter::Weak => !e.is_deleted() && self.health.is_weak(&e.id),
+                    CategoryFilter::Reused => !e.is_deleted() && self.health.reuse_count(&e.id) > 0,
+                };
+                let matches_kind = self.kind_filter.map_or(true, |kind| e.item_kind == kind);
+                matches_scope && matches_kind
             })
             .cloned()
             .collect();
@@ -1579,14 +1782,35 @@ impl PasswordManagerApp {
                 let url_l = e.url.to_lowercase();
                 let cat_l = e.category.to_lowercase();
                 let notes_l = e.notes.to_lowercase();
+                let kind_l = e.item_kind.label().to_lowercase();
+                let card_l = format!(
+                    "{} {}",
+                    e.card.cardholder.to_lowercase(),
+                    e.card.brand.to_lowercase()
+                );
+                let wifi_l = e.wifi.ssid.to_lowercase();
+                let tag_match = e.tags.iter().any(|t| t.to_lowercase().contains(&query));
+                let custom_match = e.custom_fields.iter().any(|f| {
+                    f.label.to_lowercase().contains(&query)
+                        || (!f.hidden && f.value.to_lowercase().contains(&query))
+                });
 
                 let rank = if title_l.starts_with(&query) {
                     0
                 } else if title_l.contains(&query) {
                     1
-                } else if user_l.contains(&query) || url_l.contains(&query) {
+                } else if user_l.contains(&query)
+                    || url_l.contains(&query)
+                    || wifi_l.contains(&query)
+                    || card_l.contains(&query)
+                    || tag_match
+                {
                     2
-                } else if cat_l.contains(&query) || notes_l.contains(&query) {
+                } else if cat_l.contains(&query)
+                    || notes_l.contains(&query)
+                    || kind_l.contains(&query)
+                    || custom_match
+                {
                     3
                 } else {
                     return None;

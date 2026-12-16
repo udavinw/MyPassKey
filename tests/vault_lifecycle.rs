@@ -5,7 +5,9 @@
 use std::fs;
 
 use mypasskey::crypto::BACKUP_MAGIC;
-use mypasskey::model::{PasswordEntry, VaultData};
+use mypasskey::model::{
+    ApiKeyDetails, CardDetails, CustomField, ItemKind, PasswordEntry, VaultData, WifiDetails,
+};
 use mypasskey::storage::{
     apply_imported_vault, change_master_password, create_new_vault, export_encrypted_data,
     read_encrypted_import, save_session, unlock_vault, ImportMode, VaultError,
@@ -113,5 +115,116 @@ fn legacy_vault_json_without_password_history_deserializes_cleanly() {
     }"#;
     let vault: VaultData = serde_json::from_str(legacy_json).unwrap();
     assert_eq!(vault.entries.len(), 1);
+    assert_eq!(vault.entries[0].item_kind, ItemKind::Login);
     assert!(vault.entries[0].password_history.is_empty());
+    assert!(vault.entries[0].tags.is_empty());
+    assert!(vault.entries[0].custom_fields.is_empty());
+}
+
+#[test]
+fn multi_item_types_custom_fields_and_tags_round_trip_encrypted() {
+    let dir = std::env::temp_dir().join(format!("mypasskey_types_{}", uuid::Uuid::new_v4()));
+    let vault_path = dir.join("types.mpk");
+
+    let mut session = create_new_vault(&vault_path, "TypesMaster#2026").unwrap();
+
+    let mut card = PasswordEntry::new(
+        "Corporate Visa".into(),
+        String::new(),
+        String::new(),
+        String::new(),
+        "Finance".into(),
+        "Travel expenses".into(),
+        true,
+    );
+    card.item_kind = ItemKind::PaymentCard;
+    card.card = CardDetails {
+        cardholder: "Jane Doe".into(),
+        number: "4532 1111 2222 4242".into(),
+        expiry: "12/29".into(),
+        cvv: "987".into(),
+        brand: "Visa".into(),
+    };
+    card.tags = vec!["billing".into(), "travel".into()];
+    card.custom_fields = vec![
+        CustomField {
+            label: "PIN".into(),
+            value: "8642".into(),
+            hidden: true,
+        },
+        CustomField {
+            label: "Support Phone".into(),
+            value: "1-800-555-0199".into(),
+            hidden: false,
+        },
+    ];
+
+    let mut wifi = PasswordEntry::new(
+        "Office 5G".into(),
+        String::new(),
+        "WifiSecret#99".into(),
+        String::new(),
+        "Work".into(),
+        String::new(),
+        false,
+    );
+    wifi.item_kind = ItemKind::Wifi;
+    wifi.wifi = WifiDetails {
+        ssid: "CorpNet-5G".into(),
+        security: "WPA3".into(),
+    };
+
+    let mut key = PasswordEntry::new(
+        "Prod Deploy Key".into(),
+        "AKIAIOSFODNN7EXAMPLE".into(),
+        "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into(),
+        "https://api.example.com".into(),
+        "Work".into(),
+        String::new(),
+        false,
+    );
+    key.item_kind = ItemKind::ApiKey;
+    key.api_key = ApiKeyDetails {
+        public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5".into(),
+    };
+    key.tags = vec!["prod".into(), "ssh".into()];
+
+    let mut note = PasswordEntry::new(
+        "Emergency Codes".into(),
+        String::new(),
+        String::new(),
+        String::new(),
+        "Personal".into(),
+        "Backup phrase line 1\nBackup phrase line 2".into(),
+        false,
+    );
+    note.item_kind = ItemKind::SecureNote;
+
+    session.data.entries.extend([card, wifi, key, note]);
+    save_session(&vault_path, &session).unwrap();
+    drop(session);
+
+    // Ensure zero plaintext leakage of card numbers, CVV, hidden custom fields, or tags on disk
+    let raw = fs::read(&vault_path).unwrap();
+    let lossy = String::from_utf8_lossy(&raw);
+    assert!(!lossy.contains("4532 1111 2222 4242"));
+    assert!(!lossy.contains("CorpNet-5G"));
+    assert!(!lossy.contains("8642"));
+    assert!(!lossy.contains("billing"));
+
+    let reopened = unlock_vault(&vault_path, "TypesMaster#2026").unwrap();
+    assert_eq!(reopened.data.entries.len(), 4);
+    assert_eq!(reopened.data.entries[0].item_kind, ItemKind::PaymentCard);
+    assert_eq!(reopened.data.entries[0].card.masked_number(), "•••• 4242");
+    assert_eq!(reopened.data.entries[0].custom_fields.len(), 2);
+    assert!(reopened.data.entries[0].custom_fields[0].hidden);
+    assert_eq!(reopened.data.entries[0].tags, vec!["billing", "travel"]);
+    assert_eq!(reopened.data.entries[1].wifi.ssid, "CorpNet-5G");
+    assert_eq!(
+        reopened.data.entries[2].api_key.public_key,
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5"
+    );
+    assert_eq!(reopened.data.entries[3].item_kind, ItemKind::SecureNote);
+
+    let _ = fs::remove_dir_all(&dir);
 }

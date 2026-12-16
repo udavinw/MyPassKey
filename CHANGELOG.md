@@ -16,9 +16,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Extended `src/password_gen.rs` with a CSPRNG (`OsRng`) word-based Diceware generator backed by a curated 2,269-word English wordlist (`src/wordlist.rs`, ~11.15 bits/word).
   - Supports configurable word count (`3–10`), separator (`-`, `Space`, `.`, `_`, `None`), capitalization (`lower`, `Title`, `UPPER`), optional 2-digit numeric suffix, and live Diceware cryptographic entropy readout.
   - Integrated into both the standalone **Password generator** modal (`src/ui/modals.rs`) and the inline **Generator options** drawer inside Add/Edit Item (`src/ui/widgets.rs`).
+- **Additional Item Types, Custom Fields & Multi-Label Tags**:
+  - Added 4 new encrypted item types alongside Logins (`src/model.rs`, `src/ui/modals.rs`, `src/ui/detail.rs`): **Secure Notes**, **Payment Cards** (cardholder, masked card number with last-4 preview, expiry, masked CVV, brand), **Wi-Fi Credentials** (SSID, security protocol, password), and **API / SSH Keys** (Key ID, secret/private key, optional public key, endpoint).
+  - Added arbitrary **Custom Fields** (`label`, `value`, `hidden` secret toggle) per item with per-field reveal and clipboard auto-clear on hidden fields.
+  - Added multi-label **Tags** (`#tag`) alongside categories with comma/Enter entry, existing-tag quick suggestions, sidebar **Tags** filter section (`src/ui/sidebar.rs`), toolbar **Item Type** filter (`src/ui/list.rs`), and expanded `Ctrl+K` global search across tags, custom fields, item types, cardholders, and SSIDs.
 
 ### Improvements & Changes
-- Added unit and integration tests covering password archiving, history retention cap, non-destructive restore, encrypted `.mpk` / `.mpkbackup` zero-plaintext verification, legacy `v1.0.0` vault backward compatibility, Diceware wordlist integrity/uniqueness, and passphrase generation options.
+- Scoped Vault Health (weak & reused password checks) to Login and Wi-Fi entries so Secure Notes, Payment Cards, and API/SSH keys are not falsely flagged.
+- Added unit and integration tests covering password archiving, history retention cap, non-destructive restore, Diceware wordlist integrity and passphrase options, multi-type items, custom fields, tags, encrypted `.mpk` / `.mpkbackup` zero-plaintext verification, and legacy `v1.0.0` vault backward compatibility.
 
 ### Bug Fixes
 - _No bug fixes recorded yet for this release cycle._

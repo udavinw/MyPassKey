@@ -6,6 +6,7 @@ use egui::{
     Margin, Painter, Rect, Response, RichText, ScrollArea, Sense, Shape, Stroke, TextEdit,
     TextFormat, Ui, Vec2,
 };
+use mypasskey::model::ItemKind;
 use mypasskey::password_gen::{
     evaluate_strength, passphrase_entropy_bits, GeneratorMode, GeneratorOptions, PassphraseCase,
     PassphraseSeparator, StrengthLevel, MAX_PASSPHRASE_WORDS, MIN_PASSPHRASE_WORDS,
@@ -132,6 +133,16 @@ pub fn card(p: &Palette) -> Frame {
         .corner_radius(CornerRadius::same(RADIUS_LG))
         .shadow(p.card_shadow())
         .inner_margin(Margin::symmetric(18, 16))
+}
+
+pub const fn item_kind_icon(kind: ItemKind) -> Icon {
+    match kind {
+        ItemKind::Login => Icon::Key,
+        ItemKind::SecureNote => Icon::Note,
+        ItemKind::PaymentCard => Icon::CreditCard,
+        ItemKind::Wifi => Icon::Wifi,
+        ItemKind::ApiKey => Icon::Terminal,
+    }
 }
 
 pub fn paint_icon_tile(painter: &Painter, rect: Rect, icon: Icon, fg: Color32, bg: Color32) {

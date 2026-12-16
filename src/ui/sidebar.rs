@@ -96,6 +96,7 @@ impl PasswordManagerApp {
                 (cat.clone(), count, is_default)
             })
             .collect();
+        let tags_with_counts = session.data.tags_with_counts();
         let weak_count = self.health.weak_count();
         let reused_count = self.health.reused_count();
         let score = self.health.score();
@@ -391,6 +392,40 @@ impl PasswordManagerApp {
                             {
                                 category_to_delete = Some(cat.clone());
                             }
+                        }
+                    }
+                }
+
+                if !tags_with_counts.is_empty() {
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(10.0);
+                        eyebrow(ui, "Tags", p);
+                    });
+                    ui.add_space(4.0);
+                    for (tag, count) in &tags_with_counts {
+                        let filter = CategoryFilter::Tag(tag.clone());
+                        let selected = self.filter == filter;
+                        let tag_lbl = format!("#{tag}");
+                        let resp = sidebar_nav_row(
+                            ui,
+                            p,
+                            &NavRow {
+                                label: &tag_lbl,
+                                count: Some(*count),
+                                selected,
+                                icon: Icon::Tag,
+                                icon_tint: if selected {
+                                    p.accent_text
+                                } else {
+                                    p.text_muted
+                                },
+                                trailing_reserve: 0.0,
+                                count_tone: None,
+                            },
+                        );
+                        if resp.clicked() {
+                            new_filter = Some(filter);
                         }
                     }
                 }

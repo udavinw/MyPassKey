@@ -297,10 +297,13 @@ pub fn apply_imported_vault(
             for entry in &imported.entries {
                 let duplicate = target.entries.iter().any(|existing| {
                     existing.id == entry.id
-                        || (existing.title.eq_ignore_ascii_case(&entry.title)
+                        || (existing.item_kind == entry.item_kind
+                            && existing.title.eq_ignore_ascii_case(&entry.title)
                             && existing.username == entry.username
                             && existing.password == entry.password
                             && existing.url == entry.url
+                            && existing.card == entry.card
+                            && existing.wifi == entry.wifi
                             && existing.is_deleted() == entry.is_deleted())
                 });
                 if duplicate {

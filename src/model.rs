@@ -76,6 +76,176 @@ impl Default for VaultSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ItemKind {
+    #[default]
+    Login,
+    SecureNote,
+    PaymentCard,
+    Wifi,
+    ApiKey,
+}
+
+impl ItemKind {
+    pub const ALL: &'static [Self] = &[
+        Self::Login,
+        Self::SecureNote,
+        Self::PaymentCard,
+        Self::Wifi,
+        Self::ApiKey,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Login => "Login",
+            Self::SecureNote => "Secure Note",
+            Self::PaymentCard => "Payment Card",
+            Self::Wifi => "Wi-Fi",
+            Self::ApiKey => "API / SSH Key",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Login => "Login",
+            Self::SecureNote => "Note",
+            Self::PaymentCard => "Card",
+            Self::Wifi => "Wi-Fi",
+            Self::ApiKey => "API/SSH",
+        }
+    }
+
+    pub const fn checks_password_health(self) -> bool {
+        matches!(self, Self::Login | Self::Wifi)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CustomField {
+    pub label: String,
+    pub value: String,
+    #[serde(default)]
+    pub hidden: bool,
+}
+
+impl Zeroize for CustomField {
+    fn zeroize(&mut self) {
+        self.label.zeroize();
+        self.value.zeroize();
+        self.hidden = false;
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CardDetails {
+    #[serde(default)]
+    pub cardholder: String,
+    #[serde(default)]
+    pub number: String,
+    #[serde(default)]
+    pub expiry: String,
+    #[serde(default)]
+    pub cvv: String,
+    #[serde(default)]
+    pub brand: String,
+}
+
+impl CardDetails {
+    pub fn is_empty(&self) -> bool {
+        self.cardholder.is_empty()
+            && self.number.is_empty()
+            && self.expiry.is_empty()
+            && self.cvv.is_empty()
+            && self.brand.is_empty()
+    }
+
+    /// Returns a masked card preview such as `•••• 4242` when at least 4 digits exist.
+    pub fn masked_number(&self) -> String {
+        let digits: String = self.number.chars().filter(char::is_ascii_digit).collect();
+        if digits.len() >= 4 {
+            format!("•••• {}", &digits[digits.len() - 4..])
+        } else if !self.number.trim().is_empty() {
+            "•••• ••••".to_owned()
+        } else {
+            String::new()
+        }
+    }
+}
+
+impl Zeroize for CardDetails {
+    fn zeroize(&mut self) {
+        self.cardholder.zeroize();
+        self.number.zeroize();
+        self.expiry.zeroize();
+        self.cvv.zeroize();
+        self.brand.zeroize();
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct WifiDetails {
+    #[serde(default)]
+    pub ssid: String,
+    #[serde(default)]
+    pub security: String,
+}
+
+impl WifiDetails {
+    pub fn is_empty(&self) -> bool {
+        self.ssid.is_empty() && self.security.is_empty()
+    }
+}
+
+impl Zeroize for WifiDetails {
+    fn zeroize(&mut self) {
+        self.ssid.zeroize();
+        self.security.zeroize();
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ApiKeyDetails {
+    #[serde(default)]
+    pub public_key: String,
+}
+
+impl ApiKeyDetails {
+    pub fn is_empty(&self) -> bool {
+        self.public_key.is_empty()
+    }
+}
+
+impl Zeroize for ApiKeyDetails {
+    fn zeroize(&mut self) {
+        self.public_key.zeroize();
+    }
+}
+
+/// Normalizes a list of tags (trims whitespace, strips leading `#`, limits to 24 chars,
+/// and deduplicates case-insensitively while preserving order).
+pub fn normalize_tags(raw: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for tag in raw {
+        let cleaned: String = tag
+            .trim()
+            .trim_start_matches('#')
+            .trim()
+            .chars()
+            .take(24)
+            .collect();
+        if cleaned.is_empty() {
+            continue;
+        }
+        if !out
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&cleaned))
+        {
+            out.push(cleaned);
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PasswordHistoryItem {
     pub password: String,
@@ -92,6 +262,8 @@ impl Zeroize for PasswordHistoryItem {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PasswordEntry {
     pub id: String,
+    #[serde(default)]
+    pub item_kind: ItemKind,
     pub title: String,
     pub username: String,
     pub password: String,
@@ -99,6 +271,16 @@ pub struct PasswordEntry {
     pub category: String,
     #[serde(default)]
     pub notes: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub custom_fields: Vec<CustomField>,
+    #[serde(default, skip_serializing_if = "CardDetails::is_empty")]
+    pub card: CardDetails,
+    #[serde(default, skip_serializing_if = "WifiDetails::is_empty")]
+    pub wifi: WifiDetails,
+    #[serde(default, skip_serializing_if = "ApiKeyDetails::is_empty")]
+    pub api_key: ApiKeyDetails,
     #[serde(default)]
     pub favorite: bool,
     pub created_at: String,
@@ -114,12 +296,24 @@ pub struct PasswordEntry {
 impl Zeroize for PasswordEntry {
     fn zeroize(&mut self) {
         self.id.zeroize();
+        self.item_kind = ItemKind::Login;
         self.title.zeroize();
         self.username.zeroize();
         self.password.zeroize();
         self.url.zeroize();
         self.category.zeroize();
         self.notes.zeroize();
+        for tag in &mut self.tags {
+            tag.zeroize();
+        }
+        self.tags.clear();
+        for field in &mut self.custom_fields {
+            field.zeroize();
+        }
+        self.custom_fields.clear();
+        self.card.zeroize();
+        self.wifi.zeroize();
+        self.api_key.zeroize();
         self.favorite = false;
         self.created_at.zeroize();
         self.updated_at.zeroize();
@@ -144,12 +338,18 @@ impl PasswordEntry {
         let now = current_timestamp();
         Self {
             id: Uuid::new_v4().to_string(),
+            item_kind: ItemKind::Login,
             title,
             username,
             password,
             url,
             category,
             notes,
+            tags: Vec::new(),
+            custom_fields: Vec::new(),
+            card: CardDetails::default(),
+            wifi: WifiDetails::default(),
+            api_key: ApiKeyDetails::default(),
             favorite,
             created_at: now.clone(),
             updated_at: now,
@@ -226,6 +426,10 @@ impl PasswordEntry {
             self.touch();
         }
         count
+    }
+
+    pub fn has_tag(&self, tag: &str) -> bool {
+        self.tags.iter().any(|t| t.eq_ignore_ascii_case(tag))
     }
 
     pub const fn is_deleted(&self) -> bool {
@@ -437,6 +641,25 @@ impl VaultData {
         removed_count
     }
 
+    /// Collects all distinct tags across active entries, sorted alphabetically with counts.
+    pub fn tags_with_counts(&self) -> Vec<(String, usize)> {
+        let mut counts: Vec<(String, usize)> = Vec::new();
+        for entry in self.entries.iter().filter(|e| !e.is_deleted()) {
+            for tag in &entry.tags {
+                if let Some((_, c)) = counts
+                    .iter_mut()
+                    .find(|(existing, _)| existing.eq_ignore_ascii_case(tag))
+                {
+                    *c += 1;
+                } else {
+                    counts.push((tag.clone(), 1));
+                }
+            }
+        }
+        counts.sort_by_key(|a| a.0.to_lowercase());
+        counts
+    }
+
     /// Permanently removes entries that have spent 30+ days in the Recycle Bin.
     pub fn purge_expired_trash(&mut self) -> usize {
         self.purge_expired_trash_at(Utc::now().timestamp())
@@ -559,5 +782,62 @@ mod tests {
         let cleared = entry.clear_password_history();
         assert_eq!(cleared, MAX_PASSWORD_HISTORY);
         assert!(entry.password_history.is_empty());
+    }
+
+    #[test]
+    fn tags_normalization_counts_and_card_masking() {
+        let tags = normalize_tags(&[
+            "  #Prod ".into(),
+            "billing".into(),
+            "PROD".into(),
+            "".into(),
+            "###".into(),
+        ]);
+        assert_eq!(tags, vec!["Prod", "billing"]);
+
+        let card = CardDetails {
+            cardholder: "Alex Rivera".into(),
+            number: "4532 1234 5678 9012".into(),
+            expiry: "08/29".into(),
+            cvv: "777".into(),
+            brand: "Visa".into(),
+        };
+        assert_eq!(card.masked_number(), "•••• 9012");
+
+        let mut vault = VaultData::default();
+        let mut e1 = PasswordEntry::new(
+            "API".into(),
+            "k1".into(),
+            "sec".into(),
+            String::new(),
+            "Work".into(),
+            String::new(),
+            false,
+        );
+        e1.item_kind = ItemKind::ApiKey;
+        e1.tags = vec!["prod".into(), "aws".into()];
+        let mut e2 = PasswordEntry::new(
+            "Card".into(),
+            String::new(),
+            String::new(),
+            String::new(),
+            "Finance".into(),
+            String::new(),
+            false,
+        );
+        e2.item_kind = ItemKind::PaymentCard;
+        e2.tags = vec!["PROD".into(), "billing".into()];
+        vault.entries.push(e1);
+        vault.entries.push(e2);
+
+        let counts = vault.tags_with_counts();
+        assert_eq!(
+            counts,
+            vec![
+                ("aws".to_owned(), 1),
+                ("billing".to_owned(), 1),
+                ("prod".to_owned(), 2),
+            ]
+        );
     }
 }

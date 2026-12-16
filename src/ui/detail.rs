@@ -3,7 +3,7 @@
 
 use chrono::Utc;
 use egui::{Align, CornerRadius, FontId, Frame, Layout, Margin, RichText, Sense, Ui, Vec2};
-use mypasskey::model::PasswordEntry;
+use mypasskey::model::{ItemKind, PasswordEntry};
 use mypasskey::password_gen::{evaluate_strength, StrengthLevel};
 
 use crate::icons::{icon_button, paint_icon, Icon};
@@ -19,6 +19,9 @@ pub(super) enum DetailAction {
     Copy(String, &'static str, bool, String),
     OpenUrl(String),
     ToggleReveal,
+    ToggleRevealCardNumber,
+    ToggleRevealCardCvv,
+    ToggleRevealCustomField(usize),
     ToggleHistoryExpanded,
     ToggleRevealHistory(usize),
     RestoreHistory(usize),
@@ -148,172 +151,614 @@ impl PasswordManagerApp {
             ui.add_space(12.0);
         }
 
-        // ---- Login fields -------------------------------------------------
-        card(p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 0.0;
+        // ---- Tags bar (when present) --------------------------------------
+        if !entry.tags.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+                for tag in &entry.tags {
+                    pill(ui, &format!("#{tag}"), p.accent_text, p.accent_soft);
+                }
+            });
+            ui.add_space(12.0);
+        }
 
-            let user_key = format!("view_u_{}", entry.id);
-            let user_dbl_clicked = field_row(
-                ui,
-                p,
-                Icon::User,
-                "Username",
-                (!entry.username.is_empty()).then_some("Double-click to copy username"),
-                |ui| {
-                    value_label(ui, p, &entry.username, "No username");
-                },
-                |ui| {
-                    if !entry.username.is_empty()
-                        && copy_icon_button(
-                            ui,
-                            p,
-                            self.is_recently_copied(&user_key),
-                            "Copy username",
-                        )
-                        .clicked()
-                    {
+        // ---- Type-specific primary fields card ----------------------------
+        match entry.item_kind {
+            ItemKind::Login => {
+                card(p).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 0.0;
+
+                    let user_key = format!("view_u_{}", entry.id);
+                    let user_dbl_clicked = field_row(
+                        ui,
+                        p,
+                        Icon::User,
+                        "Username",
+                        (!entry.username.is_empty()).then_some("Double-click to copy username"),
+                        |ui| {
+                            value_label(ui, p, &entry.username, "No username");
+                        },
+                        |ui| {
+                            if !entry.username.is_empty()
+                                && copy_icon_button(
+                                    ui,
+                                    p,
+                                    self.is_recently_copied(&user_key),
+                                    "Copy username",
+                                )
+                                .clicked()
+                            {
+                                actions.push(DetailAction::Copy(
+                                    entry.username.clone(),
+                                    "Username",
+                                    false,
+                                    user_key.clone(),
+                                ));
+                            }
+                        },
+                    );
+                    if user_dbl_clicked && !entry.username.is_empty() {
                         actions.push(DetailAction::Copy(
                             entry.username.clone(),
                             "Username",
                             false,
-                            user_key.clone(),
+                            user_key,
                         ));
                     }
-                },
-            );
-            if user_dbl_clicked && !entry.username.is_empty() {
-                actions.push(DetailAction::Copy(
-                    entry.username.clone(),
-                    "Username",
-                    false,
-                    user_key,
-                ));
-            }
-            row_divider(ui, p);
+                    row_divider(ui, p);
 
-            let pass_key = format!("view_p_{}", entry.id);
-            let pass_dbl_clicked = field_row(
-                ui,
-                p,
-                Icon::Key,
-                "Password",
-                (!entry.password.is_empty()).then_some("Double-click to copy password"),
-                |ui| {
-                    if self.reveal_preview_password {
-                        ui.add(
-                            egui::Label::new(colorized_password_job(&entry.password, p, 15.0))
-                                .wrap()
-                                .selectable(false),
-                        );
-                    } else {
-                        let dots = "•".repeat(entry.password.chars().count().clamp(8, 20));
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(dots)
-                                    .size(16.0)
-                                    .extra_letter_spacing(1.5)
-                                    .color(p.text_primary),
-                            )
-                            .selectable(false),
-                        );
-                    }
-                },
-                |ui| {
-                    if copy_icon_button(ui, p, self.is_recently_copied(&pass_key), "Copy password")
-                        .clicked()
-                    {
-                        actions.push(DetailAction::Copy(
-                            entry.password.clone(),
-                            "Password",
-                            true,
-                            pass_key.clone(),
-                        ));
-                    }
-                    let (eye, tip) = if self.reveal_preview_password {
-                        (Icon::EyeOff, "Hide password")
-                    } else {
-                        (Icon::Eye, "Reveal password")
-                    };
-                    if icon_button(ui, eye, tip, 28.0, p.text_secondary, p.bg_hover).clicked() {
-                        actions.push(DetailAction::ToggleReveal);
-                    }
-                },
-            );
-            if pass_dbl_clicked && !entry.password.is_empty() {
-                actions.push(DetailAction::Copy(
-                    entry.password.clone(),
-                    "Password",
-                    true,
-                    pass_key,
-                ));
-            }
-            ui.horizontal(|ui| {
-                ui.add_space(50.0);
-                ui.vertical(|ui| {
-                    ui.add_space(2.0);
-                    render_segmented_strength(ui, &entry.password, p);
-                    ui.add_space(10.0);
+                    self.render_password_detail_row(ui, p, entry, "Password", true, &mut actions);
+                    row_divider(ui, p);
+
+                    self.render_url_detail_row(
+                        ui,
+                        p,
+                        entry,
+                        "Website",
+                        "No website",
+                        &browser_short,
+                        &mut actions,
+                    );
                 });
-            });
-            row_divider(ui, p);
-
-            let website_tip =
-                (!entry.url.is_empty()).then(|| format!("Double-click to open in {browser_short}"));
-            let url_dbl_clicked = field_row(
-                ui,
-                p,
-                Icon::Globe,
-                "Website",
-                website_tip.as_deref(),
-                |ui| {
-                    if entry.url.is_empty() {
-                        value_label(ui, p, "", "No website");
+            }
+            ItemKind::SecureNote => {
+                card(p).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                        paint_icon(ui.painter(), ir, Icon::Note, p.accent_text);
+                        eyebrow(ui, "Encrypted secure note", p);
+                        if !entry.notes.is_empty() {
+                            let note_key = format!("view_note_{}", entry.id);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if copy_icon_button(
+                                    ui,
+                                    p,
+                                    self.is_recently_copied(&note_key),
+                                    "Copy note",
+                                )
+                                .clicked()
+                                {
+                                    actions.push(DetailAction::Copy(
+                                        entry.notes.clone(),
+                                        "Secure note",
+                                        true,
+                                        note_key,
+                                    ));
+                                }
+                            });
+                        }
+                    });
+                    ui.add_space(8.0);
+                    if entry.notes.trim().is_empty() {
+                        ui.label(
+                            RichText::new("No note content saved.")
+                                .size(13.5)
+                                .color(p.text_muted),
+                        );
                     } else {
                         ui.add(
                             egui::Label::new(
-                                RichText::new(&entry.url).size(14.0).color(p.accent_text),
+                                RichText::new(&entry.notes).size(14.0).color(p.text_primary),
                             )
-                            .truncate()
-                            .selectable(false),
+                            .wrap(),
                         );
                     }
-                },
-                |ui| {
-                    if !entry.url.is_empty() {
-                        let key = format!("view_url_{}", entry.id);
-                        if copy_icon_button(ui, p, self.is_recently_copied(&key), "Copy website")
-                            .clicked()
-                        {
+                });
+            }
+            ItemKind::PaymentCard => {
+                card(p).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 0.0;
+
+                    let holder_key = format!("view_ch_{}", entry.id);
+                    let holder_dbl = field_row(
+                        ui,
+                        p,
+                        Icon::User,
+                        "Cardholder",
+                        (!entry.card.cardholder.is_empty())
+                            .then_some("Double-click to copy cardholder"),
+                        |ui| {
+                            value_label(ui, p, &entry.card.cardholder, "Not set");
+                        },
+                        |ui| {
+                            if !entry.card.cardholder.is_empty()
+                                && copy_icon_button(
+                                    ui,
+                                    p,
+                                    self.is_recently_copied(&holder_key),
+                                    "Copy cardholder",
+                                )
+                                .clicked()
+                            {
+                                actions.push(DetailAction::Copy(
+                                    entry.card.cardholder.clone(),
+                                    "Cardholder",
+                                    false,
+                                    holder_key.clone(),
+                                ));
+                            }
+                        },
+                    );
+                    if holder_dbl && !entry.card.cardholder.is_empty() {
+                        actions.push(DetailAction::Copy(
+                            entry.card.cardholder.clone(),
+                            "Cardholder",
+                            false,
+                            holder_key,
+                        ));
+                    }
+                    row_divider(ui, p);
+
+                    let num_key = format!("view_cn_{}", entry.id);
+                    let num_dbl = field_row(
+                        ui,
+                        p,
+                        Icon::CreditCard,
+                        "Card number",
+                        (!entry.card.number.is_empty())
+                            .then_some("Double-click to copy card number"),
+                        |ui| {
+                            if self.reveal_card_number {
+                                ui.add(
+                                    egui::Label::new(colorized_password_job(
+                                        &entry.card.number,
+                                        p,
+                                        15.0,
+                                    ))
+                                    .truncate()
+                                    .selectable(false),
+                                );
+                            } else {
+                                let masked = entry.card.masked_number();
+                                value_label(ui, p, &masked, "Not set");
+                            }
+                        },
+                        |ui| {
+                            if !entry.card.number.is_empty() {
+                                if copy_icon_button(
+                                    ui,
+                                    p,
+                                    self.is_recently_copied(&num_key),
+                                    "Copy card number",
+                                )
+                                .clicked()
+                                {
+                                    actions.push(DetailAction::Copy(
+                                        entry.card.number.clone(),
+                                        "Card number",
+                                        true,
+                                        num_key.clone(),
+                                    ));
+                                }
+                                let (eye, tip) = if self.reveal_card_number {
+                                    (Icon::EyeOff, "Hide card number")
+                                } else {
+                                    (Icon::Eye, "Reveal card number")
+                                };
+                                if icon_button(ui, eye, tip, 28.0, p.text_secondary, p.bg_hover)
+                                    .clicked()
+                                {
+                                    actions.push(DetailAction::ToggleRevealCardNumber);
+                                }
+                            }
+                        },
+                    );
+                    if num_dbl && !entry.card.number.is_empty() {
+                        actions.push(DetailAction::Copy(
+                            entry.card.number.clone(),
+                            "Card number",
+                            true,
+                            num_key,
+                        ));
+                    }
+                    row_divider(ui, p);
+
+                    let exp_key = format!("view_exp_{}", entry.id);
+                    let exp_display = match (
+                        entry.card.expiry.trim().is_empty(),
+                        entry.card.brand.trim().is_empty(),
+                    ) {
+                        (false, false) => {
+                            format!("{}   ·   {}", entry.card.expiry, entry.card.brand)
+                        }
+                        (false, true) => entry.card.expiry.clone(),
+                        (true, false) => entry.card.brand.clone(),
+                        (true, true) => String::new(),
+                    };
+                    let exp_dbl = field_row(
+                        ui,
+                        p,
+                        Icon::Clock,
+                        "Expiry & Brand",
+                        (!entry.card.expiry.is_empty()).then_some("Double-click to copy expiry"),
+                        |ui| {
+                            value_label(ui, p, &exp_display, "Not set");
+                        },
+                        |ui| {
+                            if !entry.card.expiry.is_empty()
+                                && copy_icon_button(
+                                    ui,
+                                    p,
+                                    self.is_recently_copied(&exp_key),
+                                    "Copy expiry",
+                                )
+                                .clicked()
+                            {
+                                actions.push(DetailAction::Copy(
+                                    entry.card.expiry.clone(),
+                                    "Expiry",
+                                    false,
+                                    exp_key.clone(),
+                                ));
+                            }
+                        },
+                    );
+                    if exp_dbl && !entry.card.expiry.is_empty() {
+                        actions.push(DetailAction::Copy(
+                            entry.card.expiry.clone(),
+                            "Expiry",
+                            false,
+                            exp_key,
+                        ));
+                    }
+                    row_divider(ui, p);
+
+                    let cvv_key = format!("view_cvv_{}", entry.id);
+                    let cvv_dbl = field_row(
+                        ui,
+                        p,
+                        Icon::ShieldCheck,
+                        "CVV / Security code",
+                        (!entry.card.cvv.is_empty()).then_some("Double-click to copy CVV"),
+                        |ui| {
+                            if self.reveal_card_cvv {
+                                ui.add(
+                                    egui::Label::new(colorized_password_job(
+                                        &entry.card.cvv,
+                                        p,
+                                        15.0,
+                                    ))
+                                    .selectable(false),
+                                );
+                            } else if entry.card.cvv.is_empty() {
+                                value_label(ui, p, "", "Not set");
+                            } else {
+                                let dots = "•".repeat(entry.card.cvv.chars().count().clamp(3, 6));
+                                value_label(ui, p, &dots, "Not set");
+                            }
+                        },
+                        |ui| {
+                            if !entry.card.cvv.is_empty() {
+                                if copy_icon_button(
+                                    ui,
+                                    p,
+                                    self.is_recently_copied(&cvv_key),
+                                    "Copy CVV",
+                                )
+                                .clicked()
+                                {
+                                    actions.push(DetailAction::Copy(
+                                        entry.card.cvv.clone(),
+                                        "CVV",
+                                        true,
+                                        cvv_key.clone(),
+                                    ));
+                                }
+                                let (eye, tip) = if self.reveal_card_cvv {
+                                    (Icon::EyeOff, "Hide CVV")
+                                } else {
+                                    (Icon::Eye, "Reveal CVV")
+                                };
+                                if icon_button(ui, eye, tip, 28.0, p.text_secondary, p.bg_hover)
+                                    .clicked()
+                                {
+                                    actions.push(DetailAction::ToggleRevealCardCvv);
+                                }
+                            }
+                        },
+                    );
+                    if cvv_dbl && !entry.card.cvv.is_empty() {
+                        actions.push(DetailAction::Copy(
+                            entry.card.cvv.clone(),
+                            "CVV",
+                            true,
+                            cvv_key,
+                        ));
+                    }
+                });
+            }
+            ItemKind::Wifi => {
+                card(p).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 0.0;
+
+                    let ssid_key = format!("view_ssid_{}", entry.id);
+                    let ssid_dbl = field_row(
+                        ui,
+                        p,
+                        Icon::Wifi,
+                        "Network name (SSID)",
+                        (!entry.wifi.ssid.is_empty()).then_some("Double-click to copy SSID"),
+                        |ui| {
+                            value_label(ui, p, &entry.wifi.ssid, "No SSID");
+                        },
+                        |ui| {
+                            if !entry.wifi.ssid.is_empty()
+                                && copy_icon_button(
+                                    ui,
+                                    p,
+                                    self.is_recently_copied(&ssid_key),
+                                    "Copy SSID",
+                                )
+                                .clicked()
+                            {
+                                actions.push(DetailAction::Copy(
+                                    entry.wifi.ssid.clone(),
+                                    "SSID",
+                                    false,
+                                    ssid_key.clone(),
+                                ));
+                            }
+                        },
+                    );
+                    if ssid_dbl && !entry.wifi.ssid.is_empty() {
+                        actions.push(DetailAction::Copy(
+                            entry.wifi.ssid.clone(),
+                            "SSID",
+                            false,
+                            ssid_key,
+                        ));
+                    }
+                    row_divider(ui, p);
+
+                    let _ = field_row(
+                        ui,
+                        p,
+                        Icon::ShieldCheck,
+                        "Security protocol",
+                        None,
+                        |ui| {
+                            value_label(ui, p, &entry.wifi.security, "Not specified");
+                        },
+                        |_ui| {},
+                    );
+                    row_divider(ui, p);
+
+                    self.render_password_detail_row(
+                        ui,
+                        p,
+                        entry,
+                        "Wi-Fi password",
+                        !entry.password.is_empty(),
+                        &mut actions,
+                    );
+                });
+            }
+            ItemKind::ApiKey => {
+                card(p).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 0.0;
+
+                    let kid_key = format!("view_kid_{}", entry.id);
+                    let kid_dbl = field_row(
+                        ui,
+                        p,
+                        Icon::Terminal,
+                        "Key ID / Access Key",
+                        (!entry.username.is_empty()).then_some("Double-click to copy Key ID"),
+                        |ui| {
+                            value_label(ui, p, &entry.username, "No key ID");
+                        },
+                        |ui| {
+                            if !entry.username.is_empty()
+                                && copy_icon_button(
+                                    ui,
+                                    p,
+                                    self.is_recently_copied(&kid_key),
+                                    "Copy Key ID",
+                                )
+                                .clicked()
+                            {
+                                actions.push(DetailAction::Copy(
+                                    entry.username.clone(),
+                                    "Key ID",
+                                    false,
+                                    kid_key.clone(),
+                                ));
+                            }
+                        },
+                    );
+                    if kid_dbl && !entry.username.is_empty() {
+                        actions.push(DetailAction::Copy(
+                            entry.username.clone(),
+                            "Key ID",
+                            false,
+                            kid_key,
+                        ));
+                    }
+                    row_divider(ui, p);
+
+                    self.render_password_detail_row(
+                        ui,
+                        p,
+                        entry,
+                        "Secret / Private key",
+                        false,
+                        &mut actions,
+                    );
+
+                    if !entry.api_key.public_key.is_empty() {
+                        row_divider(ui, p);
+                        let pub_key = format!("view_pub_{}", entry.id);
+                        let pub_dbl = field_row(
+                            ui,
+                            p,
+                            Icon::Key,
+                            "Public key",
+                            Some("Double-click to copy public key"),
+                            |ui| {
+                                value_label(ui, p, &entry.api_key.public_key, "");
+                            },
+                            |ui| {
+                                if copy_icon_button(
+                                    ui,
+                                    p,
+                                    self.is_recently_copied(&pub_key),
+                                    "Copy public key",
+                                )
+                                .clicked()
+                                {
+                                    actions.push(DetailAction::Copy(
+                                        entry.api_key.public_key.clone(),
+                                        "Public key",
+                                        false,
+                                        pub_key.clone(),
+                                    ));
+                                }
+                            },
+                        );
+                        if pub_dbl {
                             actions.push(DetailAction::Copy(
-                                entry.url.clone(),
-                                "Website",
+                                entry.api_key.public_key.clone(),
+                                "Public key",
                                 false,
-                                key,
+                                pub_key,
                             ));
                         }
-                        if icon_button(
-                            ui,
-                            Icon::External,
-                            &format!("Open in {browser_short}"),
-                            28.0,
-                            p.text_secondary,
-                            p.bg_hover,
-                        )
-                        .clicked()
-                        {
-                            actions.push(DetailAction::OpenUrl(entry.url.clone()));
-                        }
                     }
-                },
-            );
-            if url_dbl_clicked && !entry.url.is_empty() {
-                actions.push(DetailAction::OpenUrl(entry.url.clone()));
+
+                    if !entry.url.is_empty() {
+                        row_divider(ui, p);
+                        self.render_url_detail_row(
+                            ui,
+                            p,
+                            entry,
+                            "Endpoint / Host",
+                            "No endpoint",
+                            &browser_short,
+                            &mut actions,
+                        );
+                    }
+                });
             }
-        });
+        }
+
+        // ---- Custom fields card -------------------------------------------
+        if !entry.custom_fields.is_empty() {
+            ui.add_space(14.0);
+            card(p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.horizontal(|ui| {
+                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                    paint_icon(ui.painter(), ir, Icon::Sliders, p.text_muted);
+                    eyebrow(ui, "Custom fields", p);
+                });
+                ui.add_space(6.0);
+
+                for (idx, field) in entry.custom_fields.iter().enumerate() {
+                    if idx > 0 {
+                        row_divider(ui, p);
+                    }
+                    let cf_key = format!("view_cf_{}_{idx}", entry.id);
+                    let revealed = !field.hidden || self.revealed_custom_fields.contains(&idx);
+                    let dbl = field_row(
+                        ui,
+                        p,
+                        if field.hidden { Icon::Lock } else { Icon::Info },
+                        &field.label,
+                        (!field.value.is_empty()).then_some("Double-click to copy value"),
+                        |ui| {
+                            if field.value.is_empty() {
+                                value_label(ui, p, "", "Empty");
+                            } else if revealed {
+                                if field.hidden {
+                                    ui.add(
+                                        egui::Label::new(colorized_password_job(
+                                            &field.value,
+                                            p,
+                                            14.0,
+                                        ))
+                                        .truncate()
+                                        .selectable(false),
+                                    );
+                                } else {
+                                    value_label(ui, p, &field.value, "");
+                                }
+                            } else {
+                                let dots = "•".repeat(field.value.chars().count().clamp(8, 18));
+                                value_label(ui, p, &dots, "");
+                            }
+                        },
+                        |ui| {
+                            if !field.value.is_empty() {
+                                if copy_icon_button(
+                                    ui,
+                                    p,
+                                    self.is_recently_copied(&cf_key),
+                                    "Copy value",
+                                )
+                                .clicked()
+                                {
+                                    actions.push(DetailAction::Copy(
+                                        field.value.clone(),
+                                        "Custom field",
+                                        field.hidden,
+                                        cf_key.clone(),
+                                    ));
+                                }
+                                if field.hidden {
+                                    let (eye, tip) = if revealed {
+                                        (Icon::EyeOff, "Hide value")
+                                    } else {
+                                        (Icon::Eye, "Reveal value")
+                                    };
+                                    if icon_button(ui, eye, tip, 28.0, p.text_secondary, p.bg_hover)
+                                        .clicked()
+                                    {
+                                        actions.push(DetailAction::ToggleRevealCustomField(idx));
+                                    }
+                                }
+                            }
+                        },
+                    );
+                    if dbl && !field.value.is_empty() {
+                        actions.push(DetailAction::Copy(
+                            field.value.clone(),
+                            "Custom field",
+                            field.hidden,
+                            cf_key,
+                        ));
+                    }
+                }
+            });
+        }
 
         // ---- Security insights --------------------------------------------
-        if !is_trashed && !entry.password.is_empty() {
+        if !is_trashed && entry.item_kind.checks_password_health() && !entry.password.is_empty() {
             ui.add_space(14.0);
             card(p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -372,8 +817,8 @@ impl PasswordManagerApp {
             });
         }
 
-        // ---- Notes --------------------------------------------------------
-        if !entry.notes.trim().is_empty() {
+        // ---- Notes (shown for non-SecureNote items; SecureNote renders notes above) --
+        if entry.item_kind != ItemKind::SecureNote && !entry.notes.trim().is_empty() {
             ui.add_space(14.0);
             card(p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -711,6 +1156,17 @@ impl PasswordManagerApp {
                 DetailAction::ToggleReveal => {
                     self.reveal_preview_password = !self.reveal_preview_password;
                 }
+                DetailAction::ToggleRevealCardNumber => {
+                    self.reveal_card_number = !self.reveal_card_number;
+                }
+                DetailAction::ToggleRevealCardCvv => {
+                    self.reveal_card_cvv = !self.reveal_card_cvv;
+                }
+                DetailAction::ToggleRevealCustomField(idx) => {
+                    if !self.revealed_custom_fields.remove(&idx) {
+                        self.revealed_custom_fields.insert(idx);
+                    }
+                }
                 DetailAction::ToggleHistoryExpanded => {
                     self.history_expanded = !self.history_expanded;
                     if !self.history_expanded {
@@ -755,6 +1211,143 @@ impl PasswordManagerApp {
                     self.reset_detail_view_state();
                 }
             }
+        }
+    }
+
+    fn render_password_detail_row(
+        &self,
+        ui: &mut Ui,
+        p: &Palette,
+        entry: &PasswordEntry,
+        label: &str,
+        show_strength: bool,
+        actions: &mut Vec<DetailAction>,
+    ) {
+        let pass_key = format!("view_p_{}", entry.id);
+        let pass_dbl_clicked = field_row(
+            ui,
+            p,
+            Icon::Key,
+            label,
+            (!entry.password.is_empty()).then_some("Double-click to copy secret"),
+            |ui| {
+                if entry.password.is_empty() {
+                    value_label(ui, p, "", "None set");
+                } else if self.reveal_preview_password {
+                    ui.add(
+                        egui::Label::new(colorized_password_job(&entry.password, p, 15.0))
+                            .wrap()
+                            .selectable(false),
+                    );
+                } else {
+                    let dots = "•".repeat(entry.password.chars().count().clamp(8, 20));
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(dots)
+                                .size(16.0)
+                                .extra_letter_spacing(1.5)
+                                .color(p.text_primary),
+                        )
+                        .selectable(false),
+                    );
+                }
+            },
+            |ui| {
+                if !entry.password.is_empty() {
+                    if copy_icon_button(ui, p, self.is_recently_copied(&pass_key), "Copy secret")
+                        .clicked()
+                    {
+                        actions.push(DetailAction::Copy(
+                            entry.password.clone(),
+                            "Password",
+                            true,
+                            pass_key.clone(),
+                        ));
+                    }
+                    let (eye, tip) = if self.reveal_preview_password {
+                        (Icon::EyeOff, "Hide")
+                    } else {
+                        (Icon::Eye, "Reveal")
+                    };
+                    if icon_button(ui, eye, tip, 28.0, p.text_secondary, p.bg_hover).clicked() {
+                        actions.push(DetailAction::ToggleReveal);
+                    }
+                }
+            },
+        );
+        if pass_dbl_clicked && !entry.password.is_empty() {
+            actions.push(DetailAction::Copy(
+                entry.password.clone(),
+                "Password",
+                true,
+                pass_key,
+            ));
+        }
+        if show_strength && !entry.password.is_empty() {
+            ui.horizontal(|ui| {
+                ui.add_space(50.0);
+                ui.vertical(|ui| {
+                    ui.add_space(2.0);
+                    render_segmented_strength(ui, &entry.password, p);
+                    ui.add_space(10.0);
+                });
+            });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_url_detail_row(
+        &self,
+        ui: &mut Ui,
+        p: &Palette,
+        entry: &PasswordEntry,
+        label: &str,
+        empty_label: &str,
+        browser_short: &str,
+        actions: &mut Vec<DetailAction>,
+    ) {
+        let website_tip =
+            (!entry.url.is_empty()).then(|| format!("Double-click to open in {browser_short}"));
+        let url_dbl_clicked = field_row(
+            ui,
+            p,
+            Icon::Globe,
+            label,
+            website_tip.as_deref(),
+            |ui| {
+                if entry.url.is_empty() {
+                    value_label(ui, p, "", empty_label);
+                } else {
+                    ui.add(
+                        egui::Label::new(RichText::new(&entry.url).size(14.0).color(p.accent_text))
+                            .truncate()
+                            .selectable(false),
+                    );
+                }
+            },
+            |ui| {
+                if !entry.url.is_empty() {
+                    let key = format!("view_url_{}", entry.id);
+                    if copy_icon_button(ui, p, self.is_recently_copied(&key), "Copy").clicked() {
+                        actions.push(DetailAction::Copy(entry.url.clone(), "Website", false, key));
+                    }
+                    if icon_button(
+                        ui,
+                        Icon::External,
+                        &format!("Open in {browser_short}"),
+                        28.0,
+                        p.text_secondary,
+                        p.bg_hover,
+                    )
+                    .clicked()
+                    {
+                        actions.push(DetailAction::OpenUrl(entry.url.clone()));
+                    }
+                }
+            },
+        );
+        if url_dbl_clicked && !entry.url.is_empty() {
+            actions.push(DetailAction::OpenUrl(entry.url.clone()));
         }
     }
 }

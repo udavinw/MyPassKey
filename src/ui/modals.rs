@@ -8,8 +8,8 @@ use egui::{
     TextEdit, Ui, Vec2,
 };
 use mypasskey::browser::BrowserChoice;
-use mypasskey::model::ThemeMode;
-use mypasskey::password_gen::{generate_password, GeneratorMode};
+use mypasskey::model::{CustomField, ItemKind, ThemeMode};
+use mypasskey::password_gen::{generate_password, GeneratorMode, GeneratorOptions};
 use mypasskey::storage::ImportMode;
 use mypasskey::{APP_COPYRIGHT_NOTICE, APP_WEBSITE_DISPLAY, APP_WEBSITE_URL};
 
@@ -17,12 +17,12 @@ use crate::icons::{draw_app_logo, icon_button, paint_icon, Icon};
 use crate::theme::{bold_family, semibold_family, Palette, RADIUS_LG, RADIUS_MD};
 
 use super::widgets::{
-    alert, avatar, card, colorized_password_job, eyebrow, form_label, modal_footer,
-    paint_icon_tile, password_input, render_generator_controls, render_segmented_strength,
+    alert, avatar, card, colorized_password_job, eyebrow, form_label, item_kind_icon, modal_footer,
+    paint_icon_tile, password_input, pill, render_generator_controls, render_segmented_strength,
     segmented, settings_row, show_modal, subtle_divider, text_input, Btn, ModalSpec, PasswordInput,
     Tone,
 };
-use super::{CategoryFilter, PasswordManagerApp, PendingDeleteConfirm, ToastKind};
+use super::{CategoryFilter, EntryForm, PasswordManagerApp, PendingDeleteConfirm, ToastKind};
 
 impl PasswordManagerApp {
     pub(super) fn render_view_modal(&mut self, ctx: &egui::Context, p: &Palette) {
@@ -38,8 +38,14 @@ impl PasswordManagerApp {
             return;
         };
 
-        let spec = ModalSpec::new("view_entry_modal", &entry.title, Icon::Key, 500.0)
-            .subtitle(&entry.category);
+        let subtitle = format!("{}  ·  {}", entry.item_kind.label(), entry.category);
+        let spec = ModalSpec::new(
+            "view_entry_modal",
+            &entry.title,
+            item_kind_icon(entry.item_kind),
+            520.0,
+        )
+        .subtitle(&subtitle);
         let (closed, actions) = show_modal(ctx, p, &spec, |ui| {
             self.entry_details_ui(ui, p, &entry, true)
         });
@@ -62,6 +68,17 @@ impl PasswordManagerApp {
             .as_ref()
             .map(|s| s.data.categories.clone())
             .unwrap_or_default();
+        let existing_vault_tags: Vec<String> = self
+            .session
+            .as_ref()
+            .map(|s| {
+                s.data
+                    .tags_with_counts()
+                    .into_iter()
+                    .map(|(t, _)| t)
+                    .collect()
+            })
+            .unwrap_or_default();
 
         let mut save_form = false;
         let mut cancel_form = false;
@@ -70,7 +87,7 @@ impl PasswordManagerApp {
             "entry_editor_modal",
             if is_edit { "Edit item" } else { "New item" },
             if is_edit { Icon::Pencil } else { Icon::Plus },
-            540.0,
+            560.0,
         )
         .subtitle("Encrypted with AES-256-GCM as soon as you save");
 
@@ -82,13 +99,50 @@ impl PasswordManagerApp {
             };
             let field_w = ui.available_width();
 
+            // ---- Item Type selector ---------------------------------------
+            form_label(ui, "Item type", p);
+            ui.push_id("editor_item_kind_seg", |ui| {
+                let prev_kind = form.item_kind;
+                if segmented(
+                    ui,
+                    p,
+                    &mut form.item_kind,
+                    &[
+                        (ItemKind::Login, ItemKind::Login.short_label()),
+                        (ItemKind::SecureNote, ItemKind::SecureNote.short_label()),
+                        (ItemKind::PaymentCard, ItemKind::PaymentCard.short_label()),
+                        (ItemKind::Wifi, ItemKind::Wifi.short_label()),
+                        (ItemKind::ApiKey, ItemKind::ApiKey.short_label()),
+                    ],
+                    field_w,
+                ) {
+                    form.error = None;
+                    if matches!(form.item_kind, ItemKind::Login | ItemKind::Wifi)
+                        && !matches!(prev_kind, ItemKind::Login | ItemKind::Wifi)
+                        && form.password.is_empty()
+                        && form.editing_id.is_none()
+                    {
+                        form.password = generate_password(generator_opts);
+                        form.show_password = true;
+                    }
+                }
+            });
+            ui.add_space(10.0);
+
             // Title with live avatar preview.
+            let title_hint = match form.item_kind {
+                ItemKind::Login => "e.g. GitHub, Gmail, Bank",
+                ItemKind::SecureNote => "e.g. Recovery Codes, Passport Info",
+                ItemKind::PaymentCard => "e.g. Chase Sapphire, Corporate Visa",
+                ItemKind::Wifi => "e.g. Home Fiber 5G, Office Guest",
+                ItemKind::ApiKey => "e.g. AWS Production, Deploy SSH Key",
+            };
             form_label(ui, "Title", p);
             ui.horizontal(|ui| {
                 avatar(ui, 38.0, &form.title, &form.url);
                 ui.add_space(2.0);
                 let w = ui.available_width();
-                let title_resp = text_input(ui, &mut form.title, "e.g. GitHub, Gmail, Bank", w);
+                let title_resp = text_input(ui, &mut form.title, title_hint, w);
                 if form.needs_title_focus {
                     title_resp.request_focus();
                     form.needs_title_focus = false;
@@ -97,104 +151,397 @@ impl PasswordManagerApp {
             ui.add_space(8.0);
 
             let half = ((field_w - 12.0) / 2.0).floor();
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                ui.vertical(|ui| {
-                    ui.set_width(half);
+
+            // ---- Type-specific primary fields -----------------------------
+            match form.item_kind {
+                ItemKind::Login => {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        ui.vertical(|ui| {
+                            ui.set_width(half);
+                            form_label(ui, "Category", p);
+                            ComboBox::from_id_salt("modal_entry_category_combo")
+                                .selected_text(&form.category)
+                                .width(half)
+                                .height(240.0)
+                                .show_ui(ui, |ui| {
+                                    for cat in &categories {
+                                        ui.selectable_value(&mut form.category, cat.clone(), cat);
+                                    }
+                                });
+                        });
+                        ui.vertical(|ui| {
+                            ui.set_width(half);
+                            form_label(ui, "Username", p);
+                            text_input(ui, &mut form.username, "name@example.com", half);
+                        });
+                    });
+                    ui.add_space(8.0);
+
+                    render_editor_password_block(ui, p, form, generator_opts, field_w, "Password");
+                    ui.add_space(8.0);
+
+                    form_label(ui, "Website", p);
+                    text_input(ui, &mut form.url, "https://example.com", field_w);
+                }
+                ItemKind::SecureNote => {
                     form_label(ui, "Category", p);
                     ComboBox::from_id_salt("modal_entry_category_combo")
                         .selected_text(&form.category)
-                        .width(half)
+                        .width(field_w)
                         .height(240.0)
                         .show_ui(ui, |ui| {
                             for cat in &categories {
                                 ui.selectable_value(&mut form.category, cat.clone(), cat);
                             }
                         });
-                });
-                ui.vertical(|ui| {
-                    ui.set_width(half);
-                    form_label(ui, "Username", p);
-                    text_input(ui, &mut form.username, "name@example.com", half);
-                });
-            });
-            ui.add_space(8.0);
+                    ui.add_space(8.0);
 
-            form_label(ui, "Password", p);
+                    form_label(ui, "Secure note", p);
+                    ui.add_sized(
+                        [field_w, 130.0],
+                        TextEdit::multiline(&mut form.notes)
+                            .hint_text("Write encrypted notes, recovery phrases, license keys…")
+                            .desired_rows(6)
+                            .desired_width((field_w - 26.0).max(120.0))
+                            .margin(Margin::symmetric(12, 10)),
+                    );
+                }
+                ItemKind::PaymentCard => {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        ui.vertical(|ui| {
+                            ui.set_width(half);
+                            form_label(ui, "Category", p);
+                            ComboBox::from_id_salt("modal_entry_category_combo")
+                                .selected_text(&form.category)
+                                .width(half)
+                                .height(240.0)
+                                .show_ui(ui, |ui| {
+                                    for cat in &categories {
+                                        ui.selectable_value(&mut form.category, cat.clone(), cat);
+                                    }
+                                });
+                        });
+                        ui.vertical(|ui| {
+                            ui.set_width(half);
+                            form_label(ui, "Cardholder name", p);
+                            text_input(ui, &mut form.cardholder, "Full name on card", half);
+                        });
+                    });
+                    ui.add_space(8.0);
+
+                    form_label(ui, "Card number", p);
+                    password_input(
+                        ui,
+                        p,
+                        PasswordInput {
+                            text: &mut form.card_number,
+                            reveal: &mut form.show_card_number,
+                            hint: "4532 1234 5678 9012",
+                            id: Id::new("editor_card_number_input"),
+                            width: field_w,
+                            enabled: true,
+                            leading_icon: Some(Icon::CreditCard),
+                        },
+                    );
+                    ui.add_space(8.0);
+
+                    let third = ((field_w - 24.0) / 3.0).floor();
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        ui.vertical(|ui| {
+                            ui.set_width(third);
+                            form_label(ui, "Expiry (MM/YY)", p);
+                            text_input(ui, &mut form.card_expiry, "08/29", third);
+                        });
+                        ui.vertical(|ui| {
+                            ui.set_width(third);
+                            form_label(ui, "CVV / Security code", p);
+                            password_input(
+                                ui,
+                                p,
+                                PasswordInput {
+                                    text: &mut form.card_cvv,
+                                    reveal: &mut form.show_card_cvv,
+                                    hint: "123",
+                                    id: Id::new("editor_card_cvv_input"),
+                                    width: third,
+                                    enabled: true,
+                                    leading_icon: None,
+                                },
+                            );
+                        });
+                        ui.vertical(|ui| {
+                            ui.set_width(third);
+                            form_label(ui, "Brand / Network", p);
+                            text_input(ui, &mut form.card_brand, "Visa, Mastercard…", third);
+                        });
+                    });
+                }
+                ItemKind::Wifi => {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        ui.vertical(|ui| {
+                            ui.set_width(half);
+                            form_label(ui, "Category", p);
+                            ComboBox::from_id_salt("modal_entry_category_combo")
+                                .selected_text(&form.category)
+                                .width(half)
+                                .height(240.0)
+                                .show_ui(ui, |ui| {
+                                    for cat in &categories {
+                                        ui.selectable_value(&mut form.category, cat.clone(), cat);
+                                    }
+                                });
+                        });
+                        ui.vertical(|ui| {
+                            ui.set_width(half);
+                            form_label(ui, "Security protocol", p);
+                            ComboBox::from_id_salt("modal_wifi_security_combo")
+                                .selected_text(&form.wifi_security)
+                                .width(half)
+                                .show_ui(ui, |ui| {
+                                    for sec in ["WPA3", "WPA2", "WPA2/WPA3", "WEP", "Open"] {
+                                        ui.selectable_value(
+                                            &mut form.wifi_security,
+                                            sec.to_owned(),
+                                            sec,
+                                        );
+                                    }
+                                });
+                        });
+                    });
+                    ui.add_space(8.0);
+
+                    form_label(ui, "Network name (SSID)", p);
+                    text_input(ui, &mut form.wifi_ssid, "e.g. HomeNetwork_5G", field_w);
+                    ui.add_space(8.0);
+
+                    render_editor_password_block(
+                        ui,
+                        p,
+                        form,
+                        generator_opts,
+                        field_w,
+                        "Wi-Fi password",
+                    );
+                }
+                ItemKind::ApiKey => {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        ui.vertical(|ui| {
+                            ui.set_width(half);
+                            form_label(ui, "Category", p);
+                            ComboBox::from_id_salt("modal_entry_category_combo")
+                                .selected_text(&form.category)
+                                .width(half)
+                                .height(240.0)
+                                .show_ui(ui, |ui| {
+                                    for cat in &categories {
+                                        ui.selectable_value(&mut form.category, cat.clone(), cat);
+                                    }
+                                });
+                        });
+                        ui.vertical(|ui| {
+                            ui.set_width(half);
+                            form_label(ui, "Key ID / Access Key", p);
+                            text_input(ui, &mut form.username, "e.g. AKIA…, ed25519", half);
+                        });
+                    });
+                    ui.add_space(8.0);
+
+                    render_editor_password_block(
+                        ui,
+                        p,
+                        form,
+                        generator_opts,
+                        field_w,
+                        "Secret key / Token / Private key",
+                    );
+                    ui.add_space(8.0);
+
+                    form_label(ui, "Public key (optional)", p);
+                    text_input(ui, &mut form.api_public_key, "ssh-ed25519 AAAA…", field_w);
+                    ui.add_space(8.0);
+
+                    form_label(ui, "Endpoint / Host (optional)", p);
+                    text_input(
+                        ui,
+                        &mut form.url,
+                        "https://api.example.com or ssh://host",
+                        field_w,
+                    );
+                }
+            }
+            ui.add_space(10.0);
+
+            // ---- Tags (multi-label) ---------------------------------------
+            form_label(ui, "Tags", p);
+            if !form.tags.is_empty() {
+                let mut remove_tag_idx: Option<usize> = None;
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                    for (idx, tag) in form.tags.iter().enumerate() {
+                        if Btn::ghost(&format!("#{tag}  ×"))
+                            .small()
+                            .tooltip("Click to remove tag")
+                            .show(ui, p)
+                            .clicked()
+                        {
+                            remove_tag_idx = Some(idx);
+                        }
+                    }
+                });
+                if let Some(idx) = remove_tag_idx {
+                    form.tags.remove(idx);
+                }
+                ui.add_space(4.0);
+            }
             ui.horizontal(|ui| {
+                let add_w = 64.0;
                 let gap = 8.0;
-                let regen_w = 42.0;
                 ui.spacing_mut().item_spacing.x = gap;
-                let pw_w = (field_w - regen_w - gap).max(140.0);
-                password_input(
+                let inp_w = (field_w - add_w - gap).max(120.0);
+                let resp = text_input(
                     ui,
-                    p,
-                    PasswordInput {
-                        text: &mut form.password,
-                        reveal: &mut form.show_password,
-                        hint: "Enter or generate a password",
-                        id: Id::new("editor_password_input"),
-                        width: pw_w,
-                        enabled: true,
-                        leading_icon: Some(Icon::Key),
-                    },
+                    &mut form.tag_input,
+                    "Add tags (comma-separated, e.g. prod, billing)",
+                    inp_w,
                 );
-                if Btn::secondary("")
-                    .icon(Icon::Refresh)
-                    .height(40.0)
-                    .width(regen_w)
-                    .tooltip("Regenerate strong password")
+                let enter_pressed = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                let has_comma = form.tag_input.contains(',');
+                if Btn::secondary("Add")
+                    .height(38.0)
+                    .width(add_w)
+                    .enabled(!form.tag_input.trim().is_empty())
                     .show(ui, p)
                     .clicked()
+                    || enter_pressed
+                    || has_comma
                 {
-                    form.password = generate_password(generator_opts);
-                    form.show_password = true;
+                    form.add_tags_from_input();
                 }
             });
-            ui.add_space(4.0);
-            render_segmented_strength(ui, &form.password, p);
-            let toggle_lbl = if form.show_inline_generator {
-                "Hide generator options"
-            } else {
-                "Generator options"
-            };
-            if Btn::ghost(toggle_lbl)
-                .icon(Icon::Sliders)
-                .small()
-                .show(ui, p)
-                .clicked()
-            {
-                form.show_inline_generator = !form.show_inline_generator;
-            }
-            if form.show_inline_generator {
-                Frame::new()
-                    .fill(p.bg_elevated)
-                    .stroke(Stroke::new(1.0_f32, p.border_subtle))
-                    .corner_radius(CornerRadius::same(RADIUS_LG))
-                    .inner_margin(Margin::same(14))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        if render_generator_controls(ui, generator_opts, p) {
-                            form.password = generate_password(generator_opts);
-                            form.show_password = true;
+            let suggested: Vec<&String> = existing_vault_tags
+                .iter()
+                .filter(|t| !form.tags.iter().any(|cur| cur.eq_ignore_ascii_case(t)))
+                .take(8)
+                .collect();
+            if !suggested.is_empty() {
+                ui.add_space(4.0);
+                let mut pick_tag: Option<String> = None;
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
+                    ui.label(RichText::new("Existing:").size(11.5).color(p.text_muted));
+                    for tag in suggested {
+                        if pill(ui, &format!("+ #{tag}"), p.accent_text, p.accent_soft)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            pick_tag = Some(tag.clone());
                         }
-                    });
+                    }
+                });
+                if let Some(tag) = pick_tag {
+                    form.tags.push(tag);
+                }
             }
-            ui.add_space(8.0);
+            ui.add_space(10.0);
 
-            form_label(ui, "Website", p);
-            text_input(ui, &mut form.url, "https://example.com", field_w);
-            ui.add_space(8.0);
+            // ---- Custom Fields --------------------------------------------
+            ui.horizontal(|ui| {
+                form_label(ui, "Custom fields", p);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if Btn::ghost("Add field")
+                        .icon(Icon::Plus)
+                        .small()
+                        .show(ui, p)
+                        .clicked()
+                    {
+                        form.custom_fields.push(CustomField::default());
+                    }
+                });
+            });
+            if !form.custom_fields.is_empty() {
+                let mut remove_field_idx: Option<usize> = None;
+                ui.add_space(4.0);
+                for (idx, field) in form.custom_fields.iter_mut().enumerate() {
+                    ui.push_id(("custom_field_row", idx), |ui| {
+                        ui.horizontal(|ui| {
+                            let gap = 6.0;
+                            ui.spacing_mut().item_spacing.x = gap;
+                            let del_w = 30.0;
+                            let mask_w = 30.0;
+                            let rem = (field_w - del_w - mask_w - gap * 3.0).max(160.0);
+                            let lbl_w = (rem * 0.36).floor();
+                            let val_w = (rem - lbl_w).max(80.0);
 
-            form_label(ui, "Notes", p);
-            ui.add_sized(
-                [field_w, 58.0],
-                TextEdit::multiline(&mut form.notes)
-                    .hint_text("Recovery codes, security questions, PINs…")
-                    .desired_rows(2)
-                    .desired_width((field_w - 26.0).max(120.0))
-                    .margin(Margin::symmetric(12, 8)),
-            );
+                            text_input(ui, &mut field.label, "Label", lbl_w);
+                            ui.add_sized(
+                                [val_w, 38.0],
+                                TextEdit::singleline(&mut field.value)
+                                    .password(field.hidden)
+                                    .hint_text(if field.hidden {
+                                        "Hidden value"
+                                    } else {
+                                        "Value"
+                                    })
+                                    .desired_width((val_w - 26.0).max(40.0))
+                                    .vertical_align(Align::Center)
+                                    .margin(Margin::symmetric(10, 9)),
+                            );
+                            let (mask_icon, mask_tip, mask_tint) = if field.hidden {
+                                (
+                                    Icon::EyeOff,
+                                    "Masked (secret) — click to make plain text",
+                                    p.accent_text,
+                                )
+                            } else {
+                                (
+                                    Icon::Eye,
+                                    "Plain text — click to mask as secret",
+                                    p.text_muted,
+                                )
+                            };
+                            if icon_button(ui, mask_icon, mask_tip, mask_w, mask_tint, p.bg_hover)
+                                .clicked()
+                            {
+                                field.hidden = !field.hidden;
+                            }
+                            if icon_button(
+                                ui,
+                                Icon::Close,
+                                "Remove field",
+                                del_w,
+                                p.text_muted,
+                                p.danger_soft,
+                            )
+                            .clicked()
+                            {
+                                remove_field_idx = Some(idx);
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                }
+                if let Some(idx) = remove_field_idx {
+                    form.custom_fields.remove(idx);
+                }
+            }
+
+            if form.item_kind != ItemKind::SecureNote {
+                ui.add_space(6.0);
+                form_label(ui, "Notes", p);
+                ui.add_sized(
+                    [field_w, 58.0],
+                    TextEdit::multiline(&mut form.notes)
+                        .hint_text("Recovery codes, security questions, PINs…")
+                        .desired_rows(2)
+                        .desired_width((field_w - 26.0).max(120.0))
+                        .margin(Margin::symmetric(12, 8)),
+                );
+            }
             ui.add_space(8.0);
             ui.checkbox(
                 &mut form.favorite,
@@ -1262,4 +1609,74 @@ fn busy_row(ui: &mut Ui, p: &Palette, text: &str) {
                 );
             });
         });
+}
+
+fn render_editor_password_block(
+    ui: &mut Ui,
+    p: &Palette,
+    form: &mut EntryForm,
+    generator_opts: &mut GeneratorOptions,
+    field_w: f32,
+    label: &str,
+) {
+    form_label(ui, label, p);
+    ui.horizontal(|ui| {
+        let gap = 8.0;
+        let regen_w = 42.0;
+        ui.spacing_mut().item_spacing.x = gap;
+        let pw_w = (field_w - regen_w - gap).max(140.0);
+        password_input(
+            ui,
+            p,
+            PasswordInput {
+                text: &mut form.password,
+                reveal: &mut form.show_password,
+                hint: "Enter or generate a secret",
+                id: Id::new("editor_password_input"),
+                width: pw_w,
+                enabled: true,
+                leading_icon: Some(Icon::Key),
+            },
+        );
+        if Btn::secondary("")
+            .icon(Icon::Refresh)
+            .height(40.0)
+            .width(regen_w)
+            .tooltip("Regenerate strong secret")
+            .show(ui, p)
+            .clicked()
+        {
+            form.password = generate_password(generator_opts);
+            form.show_password = true;
+        }
+    });
+    ui.add_space(4.0);
+    render_segmented_strength(ui, &form.password, p);
+    let toggle_lbl = if form.show_inline_generator {
+        "Hide generator options"
+    } else {
+        "Generator options"
+    };
+    if Btn::ghost(toggle_lbl)
+        .icon(Icon::Sliders)
+        .small()
+        .show(ui, p)
+        .clicked()
+    {
+        form.show_inline_generator = !form.show_inline_generator;
+    }
+    if form.show_inline_generator {
+        Frame::new()
+            .fill(p.bg_elevated)
+            .stroke(Stroke::new(1.0_f32, p.border_subtle))
+            .corner_radius(CornerRadius::same(RADIUS_LG))
+            .inner_margin(Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if render_generator_controls(ui, generator_opts, p) {
+                    form.password = generate_password(generator_opts);
+                    form.show_password = true;
+                }
+            });
+    }
 }
