@@ -102,6 +102,7 @@ pub enum Icon {
     Wifi,
     Terminal,
     Tag,
+    Fingerprint,
 }
 
 /// Clean icon-only ghost button with smooth hover surface and tooltip.
@@ -612,6 +613,31 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                 stroke,
             ));
             painter.circle_filled(pt(0.34, 0.34), (w * 0.055).max(1.3), color);
+        }
+        Icon::Fingerprint => {
+            // Concentric minimalist fingerprint ridges around the center
+            let arcs: &[(f32, f32, f32, f32)] = &[
+                (0.38, -0.88 * PI, 0.14 * PI, 0.02),
+                (0.27, -0.92 * PI, 0.36 * PI, 0.03),
+                (0.16, -0.88 * PI, 0.52 * PI, 0.04),
+            ];
+            let center = pt(0.50, 0.52);
+            for &(rad, a0, a1, y_off) in arcs {
+                let mut pts = Vec::with_capacity(15);
+                for i in 0..=14 {
+                    let t = i as f32 / 14.0;
+                    let a = a0 + t * (a1 - a0);
+                    pts.push(pos2(
+                        center.x + a.cos() * w * rad,
+                        center.y + y_off * h + a.sin() * h * rad,
+                    ));
+                }
+                painter.add(egui::Shape::line(pts, stroke));
+            }
+            // Lower central ridge
+            painter.line_segment([pt(0.50, 0.50), pt(0.50, 0.80)], stroke);
+            // Outer lower-left ridge sweep
+            painter.line_segment([pt(0.24, 0.60), pt(0.28, 0.80)], stroke);
         }
     }
 }

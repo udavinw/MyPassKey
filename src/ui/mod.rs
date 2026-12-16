@@ -34,7 +34,17 @@ use mypasskey::storage::{
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::icons::{load_logo_texture, paint_icon, Icon};
+use crate::os_security::{
+    extract_window_handle, is_window_minimized, set_screen_capture_protection,
+    CaptureProtectionStatus, OsSessionMonitor,
+};
 use crate::theme::{apply_theme, configure_fonts, semibold_family, Palette, RADIUS_LG};
+use crate::windows_hello::{
+    check_availability as check_hello_availability, clear_credential as clear_hello_credential,
+    enroll_with_hello, has_credential as has_hello_credential,
+    refresh_credential_if_enrolled as refresh_hello_credential, unlock_with_hello,
+    HelloAvailability, HelloError,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum CategoryFilter {
@@ -246,6 +256,18 @@ pub(super) struct PendingBreachTask {
     rx: Receiver<BreachWorkerMsg>,
     pub(super) done_prefixes: usize,
     pub(super) total_prefixes: usize,
+}
+
+pub(super) struct PendingHelloCheck {
+    rx: Receiver<HelloAvailability>,
+}
+
+pub(super) struct PendingHelloEnroll {
+    rx: Receiver<Result<(), HelloError>>,
+}
+
+pub(super) struct PendingHelloUnlock {
+    rx: Receiver<Result<UnlockedSession, HelloError>>,
 }
 
 pub(super) struct SplashState {
@@ -536,6 +558,21 @@ pub struct PasswordManagerApp {
     clipboard_auto_clear: Option<(Zeroizing<String>, Instant)>,
     recent_copy_key: Option<(String, Instant)>,
     toast: Option<Toast>,
+
+    pub(super) screen_capture_protection: bool,
+    pub(super) capture_protection_status: CaptureProtectionStatus,
+    applied_capture_protection: Option<bool>,
+    window_hwnd: Option<isize>,
+    os_monitor: OsSessionMonitor,
+    was_minimized: bool,
+    deferred_os_lock: Option<&'static str>,
+    pub(super) auto_lock_notice: Option<String>,
+
+    pub(super) hello_availability: HelloAvailability,
+    pub(super) hello_enrolled: bool,
+    pub(super) pending_hello_check: Option<PendingHelloCheck>,
+    pub(super) pending_hello_enroll: Option<PendingHelloEnroll>,
+    pub(super) pending_hello_unlock: Option<PendingHelloUnlock>,
 }
 
 impl PasswordManagerApp {
@@ -548,9 +585,28 @@ impl PasswordManagerApp {
         let generator_opts = GeneratorOptions::default();
         let generated_preview = generate_password(&generator_opts);
         let theme_mode = app_cfg.last_theme;
+        let screen_capture_protection = app_cfg.screen_capture_protection;
         let palette = apply_theme(&cc.egui_ctx, theme_mode);
         let logo_tex = load_logo_texture(&cc.egui_ctx);
         let installed_browsers = detect_installed_browsers();
+        let window_hwnd = extract_window_handle(cc);
+        let (capture_protection_status, applied_capture_protection) = match window_hwnd {
+            Some(hwnd) => (
+                set_screen_capture_protection(hwnd, screen_capture_protection),
+                Some(screen_capture_protection),
+            ),
+            None => (
+                if CaptureProtectionStatus::is_supported_platform() {
+                    CaptureProtectionStatus::Disabled
+                } else {
+                    CaptureProtectionStatus::Unsupported
+                },
+                None,
+            ),
+        };
+        let os_monitor = OsSessionMonitor::start(cc.egui_ctx.clone());
+        let hello_enrolled = has_hello_credential(&vault_path);
+        let pending_hello_check = spawn_hello_availability_check();
 
         Self {
             vault_path,
@@ -620,6 +676,23 @@ impl PasswordManagerApp {
             clipboard_auto_clear: None,
             recent_copy_key: None,
             toast: None,
+            screen_capture_protection,
+            capture_protection_status,
+            applied_capture_protection,
+            window_hwnd,
+            os_monitor,
+            was_minimized: false,
+            deferred_os_lock: None,
+            auto_lock_notice: None,
+            hello_availability: if cfg!(windows) {
+                HelloAvailability::NotConfigured
+            } else {
+                HelloAvailability::Unsupported
+            },
+            hello_enrolled,
+            pending_hello_check: Some(pending_hello_check),
+            pending_hello_enroll: None,
+            pending_hello_unlock: None,
         }
     }
 
@@ -627,6 +700,7 @@ impl PasswordManagerApp {
         let cfg = AppConfig {
             vault_path: Some(self.vault_path.to_string_lossy().into_owned()),
             last_theme: self.theme_mode,
+            screen_capture_protection: self.screen_capture_protection,
         };
         save_app_config(&cfg);
     }
@@ -634,7 +708,9 @@ impl PasswordManagerApp {
     fn set_active_vault_path(&mut self, new_path: PathBuf) {
         self.vault_path = new_path;
         self.vault_exists = self.vault_path.exists();
+        self.hello_enrolled = has_hello_credential(&self.vault_path);
         self.auth_error = None;
+        self.auto_lock_notice = None;
         self.failed_unlock_attempts = 0;
         self.unlock_cooldown_until = None;
         self.master_input.zeroize();
@@ -698,6 +774,7 @@ impl PasswordManagerApp {
                 Ok(()) => {
                     self.vault_path = dest;
                     self.vault_exists = true;
+                    self.hello_enrolled = has_hello_credential(&self.vault_path);
                     self.persist_app_config();
                     self.show_toast("Vault saved to new location", ToastKind::Success);
                 }
@@ -1352,6 +1429,125 @@ impl PasswordManagerApp {
         }
     }
 
+    pub(super) fn has_blocking_crypto_task(&self) -> bool {
+        self.pending_rekey.is_some()
+            || self.pending_export.is_some()
+            || self.pending_import.is_some()
+    }
+
+    fn sync_capture_protection(&mut self, frame: &eframe::Frame) {
+        if self.window_hwnd.is_none() {
+            self.window_hwnd = extract_window_handle(frame);
+        }
+        if self.applied_capture_protection != Some(self.screen_capture_protection) {
+            if let Some(hwnd) = self.window_hwnd {
+                self.capture_protection_status =
+                    set_screen_capture_protection(hwnd, self.screen_capture_protection);
+                self.applied_capture_protection = Some(self.screen_capture_protection);
+            }
+        }
+    }
+
+    pub(super) fn set_screen_capture_protection_enabled(&mut self, enabled: bool, notify: bool) {
+        self.screen_capture_protection = enabled;
+        self.applied_capture_protection = None;
+        if let Some(hwnd) = self.window_hwnd {
+            self.capture_protection_status = set_screen_capture_protection(hwnd, enabled);
+            self.applied_capture_protection = Some(enabled);
+        } else if !CaptureProtectionStatus::is_supported_platform() {
+            self.capture_protection_status = CaptureProtectionStatus::Unsupported;
+        }
+        self.persist_app_config();
+        if let Some(session) = &mut self.session {
+            session.data.settings.screen_capture_protection = enabled;
+            let _ = self.persist_session();
+        }
+        if notify {
+            match self.capture_protection_status {
+                CaptureProtectionStatus::ExcludedFromCapture => {
+                    self.show_toast("Screen-capture protection enabled", ToastKind::Success);
+                }
+                CaptureProtectionStatus::BlackedOutMonitorOnly => {
+                    self.show_toast(
+                        "Screen-capture protection enabled (blackout mode)",
+                        ToastKind::Success,
+                    );
+                }
+                CaptureProtectionStatus::Disabled => {
+                    self.show_toast("Screen-capture protection disabled", ToastKind::Info);
+                }
+                CaptureProtectionStatus::Unsupported => {
+                    self.show_toast("Screen-capture protection is Windows-only", ToastKind::Info);
+                }
+                CaptureProtectionStatus::Failed(code) => {
+                    self.show_toast(
+                        format!("Screen-capture protection failed (OS error {code})"),
+                        ToastKind::Error,
+                    );
+                }
+            }
+        }
+    }
+
+    pub(super) fn lock_vault_with_notice(&mut self, reason: &str) {
+        self.lock_vault(Some(reason));
+        self.auto_lock_notice = Some(reason.to_owned());
+    }
+
+    fn check_os_security_events(&mut self, ctx: &egui::Context) {
+        let mut triggered_reason: Option<&'static str> = None;
+
+        while let Some(event) = self.os_monitor.try_recv() {
+            if self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.data.settings.lock_on_os_lock_or_sleep)
+                && triggered_reason.is_none()
+            {
+                triggered_reason = Some(event.lock_reason());
+            }
+        }
+
+        let is_minimized = ctx.input(|i| i.viewport().minimized == Some(true))
+            || self.window_hwnd.is_some_and(is_window_minimized);
+        if is_minimized
+            && !self.was_minimized
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.data.settings.lock_on_minimize)
+            && triggered_reason.is_none()
+        {
+            triggered_reason = Some("Auto-locked on minimize");
+        }
+        self.was_minimized = is_minimized;
+
+        if let Some(reason) = triggered_reason {
+            if self.has_blocking_crypto_task() {
+                self.deferred_os_lock = Some(reason);
+            } else {
+                self.lock_vault_with_notice(reason);
+            }
+        } else if let Some(reason) = self.deferred_os_lock {
+            if !self.has_blocking_crypto_task() {
+                self.deferred_os_lock = None;
+                if self.session.is_some() {
+                    self.lock_vault_with_notice(reason);
+                }
+            }
+        }
+
+        // Keep a lightweight 1s safety check active when unlocked with lock-on-minimize
+        // even if inactivity auto-lock is disabled (e.g. Win+D / Win+M minimize).
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.data.settings.lock_on_minimize)
+        {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+    }
+
     pub(super) fn lock_vault(&mut self, reason: Option<&str>) {
         self.close_editor();
         self.close_export_modal();
@@ -1375,13 +1571,17 @@ impl PasswordManagerApp {
         self.drawer_open = false;
         self.new_category_name.clear();
         self.auth_error = None;
+        self.auto_lock_notice = None;
+        self.deferred_os_lock = None;
         self.needs_master_focus = true;
         self.pending_breach = None;
+        self.pending_hello_enroll = None;
         self.breach_counts.clear();
         self.breach_checked_once = false;
 
         self.session = None;
         self.vault_exists = self.vault_path.exists();
+        self.hello_enrolled = has_hello_credential(&self.vault_path);
 
         if self.copied_secret_to_clipboard {
             self.clear_clipboard(false);
@@ -1408,16 +1608,19 @@ impl PasswordManagerApp {
         }
 
         self.auth_error = None;
+        self.auto_lock_notice = None;
         self.persist_app_config();
         let path = self.vault_path.clone();
         let password = self.master_input.clone();
         let chosen_theme = self.theme_mode;
+        let chosen_capture_protection = self.screen_capture_protection;
         let (tx, rx) = mpsc::channel();
 
         std::thread::spawn(move || {
             let mut pw = password;
             let res = create_new_vault(&path, &pw).map(|mut session| {
                 session.data.settings.theme = chosen_theme;
+                session.data.settings.screen_capture_protection = chosen_capture_protection;
                 let _ = save_session(&path, &session);
                 session
             });
@@ -1431,8 +1634,101 @@ impl PasswordManagerApp {
         });
     }
 
+    pub(super) fn refresh_hello_availability(&mut self) {
+        if self.pending_hello_check.is_none() && cfg!(windows) {
+            self.pending_hello_check = Some(spawn_hello_availability_check());
+        }
+    }
+
+    pub(super) fn start_enable_windows_hello(&mut self) {
+        if self.pending_hello_enroll.is_some() || self.has_blocking_crypto_task() {
+            return;
+        }
+        let Some(session) = &self.session else {
+            return;
+        };
+        let vault_path = self.vault_path.clone();
+        let key = session.key.clone();
+        let salt = session.salt;
+        let hwnd = self.window_hwnd;
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let res = enroll_with_hello(&vault_path, &key, &salt, hwnd);
+            let _ = tx.send(res);
+        });
+        self.pending_hello_enroll = Some(PendingHelloEnroll { rx });
+    }
+
+    pub(super) fn disable_windows_hello(&mut self) {
+        clear_hello_credential(&self.vault_path);
+        self.hello_enrolled = false;
+        self.show_toast("Windows Hello Quick Unlock disabled", ToastKind::Info);
+    }
+
+    pub(super) fn attempt_windows_hello_unlock(&mut self) {
+        if self.pending_auth.is_some() || self.pending_hello_unlock.is_some() {
+            return;
+        }
+        if let Some(until) = self.unlock_cooldown_until {
+            if Instant::now() < until {
+                let secs = until.saturating_duration_since(Instant::now()).as_secs() + 1;
+                self.auth_error = Some(format!(
+                    "Too many failed attempts. Please wait {secs}s before retrying."
+                ));
+                return;
+            }
+            self.unlock_cooldown_until = None;
+        }
+        self.auth_error = None;
+        self.auto_lock_notice = None;
+        let vault_path = self.vault_path.clone();
+        let hwnd = self.window_hwnd;
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let res = unlock_with_hello(&vault_path, hwnd);
+            let _ = tx.send(res);
+        });
+        self.pending_hello_unlock = Some(PendingHelloUnlock { rx });
+    }
+
+    fn complete_unlock_session(&mut self, mut session: UnlockedSession, default_toast: &str) {
+        let purged = session.data.purge_expired_trash();
+        if purged > 0 {
+            let _ = save_session(&self.vault_path, &session);
+        }
+        self.theme_mode = session.data.settings.theme;
+        self.screen_capture_protection = session.data.settings.screen_capture_protection;
+        self.applied_capture_protection = None;
+        if let BrowserChoice::Custom(ref p) = session.data.settings.preferred_browser {
+            self.custom_browser_input.clone_from(p);
+        }
+        self.session = Some(session);
+        self.vault_exists = true;
+        self.hello_enrolled = has_hello_credential(&self.vault_path);
+        self.failed_unlock_attempts = 0;
+        self.unlock_cooldown_until = None;
+        self.auto_lock_notice = None;
+        self.deferred_os_lock = None;
+        self.persist_app_config();
+        self.master_input.zeroize();
+        self.confirm_input.zeroize();
+        self.auth_error = None;
+        self.last_activity = Instant::now();
+
+        if let Some(first) = self.filtered_entries().first() {
+            self.selected_entry_id = Some(first.id.clone());
+        }
+
+        let msg = if purged > 0 {
+            format!("{default_toast} ({purged} expired trash item(s) purged)")
+        } else {
+            default_toast.to_owned()
+        };
+        self.show_toast(msg, ToastKind::Success);
+    }
+
     pub(super) fn attempt_unlock_vault(&mut self) {
-        if self.pending_auth.is_some() {
+        if self.pending_auth.is_some() || self.pending_hello_unlock.is_some() {
             return;
         }
         if let Some(until) = self.unlock_cooldown_until {
@@ -1451,6 +1747,7 @@ impl PasswordManagerApp {
         }
 
         self.auth_error = None;
+        self.auto_lock_notice = None;
         let path = self.vault_path.clone();
         let password = self.master_input.clone();
         let (tx, rx) = mpsc::channel();
@@ -1469,46 +1766,70 @@ impl PasswordManagerApp {
     }
 
     fn poll_background_tasks(&mut self, ctx: &egui::Context) {
+        if let Some(task) = &self.pending_hello_check {
+            ctx.request_repaint_after(Duration::from_millis(50));
+            if let Ok(avail) = task.rx.try_recv() {
+                self.pending_hello_check = None;
+                self.hello_availability = avail;
+            }
+        }
+
+        if let Some(task) = &self.pending_hello_enroll {
+            ctx.request_repaint_after(Duration::from_millis(50));
+            if let Ok(result) = task.rx.try_recv() {
+                self.pending_hello_enroll = None;
+                match result {
+                    Ok(()) => {
+                        self.hello_enrolled = has_hello_credential(&self.vault_path);
+                        self.show_toast("Windows Hello Quick Unlock enabled", ToastKind::Success);
+                    }
+                    Err(HelloError::Canceled) => {
+                        self.show_toast("Windows Hello setup canceled", ToastKind::Info);
+                    }
+                    Err(err) => {
+                        self.show_toast(err.to_string(), ToastKind::Error);
+                    }
+                }
+            }
+        }
+
+        if let Some(task) = &self.pending_hello_unlock {
+            ctx.request_repaint_after(Duration::from_millis(50));
+            if let Ok(result) = task.rx.try_recv() {
+                self.pending_hello_unlock = None;
+                match result {
+                    Ok(session) => {
+                        self.complete_unlock_session(session, "Unlocked with Windows Hello");
+                    }
+                    Err(HelloError::Canceled) => {
+                        self.show_toast("Windows Hello canceled", ToastKind::Info);
+                        self.needs_master_focus = true;
+                    }
+                    Err(err @ (HelloError::StaleCredential | HelloError::CredentialNotFound)) => {
+                        self.hello_enrolled = has_hello_credential(&self.vault_path);
+                        self.auth_error = Some(err.to_string());
+                        self.needs_master_focus = true;
+                    }
+                    Err(err) => {
+                        self.auth_error = Some(err.to_string());
+                        self.needs_master_focus = true;
+                    }
+                }
+            }
+        }
+
         if let Some(task) = &self.pending_auth {
             ctx.request_repaint_after(Duration::from_millis(32));
             if let Ok(result) = task.rx.try_recv() {
                 let kind = task.kind;
                 self.pending_auth = None;
                 match result {
-                    Ok(mut session) => {
-                        let purged = session.data.purge_expired_trash();
-                        if purged > 0 {
-                            let _ = save_session(&self.vault_path, &session);
-                        }
-                        self.theme_mode = session.data.settings.theme;
-                        if let BrowserChoice::Custom(ref p) =
-                            session.data.settings.preferred_browser
-                        {
-                            self.custom_browser_input.clone_from(p);
-                        }
-                        self.session = Some(session);
-                        self.vault_exists = true;
-                        self.failed_unlock_attempts = 0;
-                        self.unlock_cooldown_until = None;
-                        self.persist_app_config();
-                        self.master_input.zeroize();
-                        self.confirm_input.zeroize();
-                        self.auth_error = None;
-                        self.last_activity = Instant::now();
-
-                        if let Some(first) = self.filtered_entries().first() {
-                            self.selected_entry_id = Some(first.id.clone());
-                        }
-
-                        let msg = if purged > 0 {
-                            format!("Vault unlocked ({purged} expired trash item(s) purged)")
-                        } else {
-                            match kind {
-                                AuthTaskKind::Create => "Vault created".to_owned(),
-                                AuthTaskKind::Unlock => "Vault unlocked".to_owned(),
-                            }
+                    Ok(session) => {
+                        let label = match kind {
+                            AuthTaskKind::Create => "Vault created",
+                            AuthTaskKind::Unlock => "Vault unlocked",
                         };
-                        self.show_toast(msg, ToastKind::Success);
+                        self.complete_unlock_session(session, label);
                     }
                     Err(err) => {
                         if matches!(kind, AuthTaskKind::Unlock) {
@@ -1540,6 +1861,17 @@ impl PasswordManagerApp {
                 self.pending_rekey = None;
                 match result {
                     Ok(updated_session) => {
+                        if self.hello_enrolled
+                            && refresh_hello_credential(
+                                &self.vault_path,
+                                &updated_session.key,
+                                &updated_session.salt,
+                            )
+                            .is_err()
+                        {
+                            clear_hello_credential(&self.vault_path);
+                            self.hello_enrolled = false;
+                        }
                         self.session = Some(updated_session);
                         self.change_pw_form.clear_secure();
                         self.show_toast("Master password updated", ToastKind::Success);
@@ -1834,12 +2166,8 @@ impl PasswordManagerApp {
         }
 
         let timeout = Duration::from_secs(u64::from(timeout_mins) * 60);
-        if self.last_activity.elapsed() >= timeout
-            && self.pending_rekey.is_none()
-            && self.pending_export.is_none()
-            && self.pending_import.is_none()
-        {
-            self.lock_vault(Some("Auto-locked after inactivity"));
+        if self.last_activity.elapsed() >= timeout && !self.has_blocking_crypto_task() {
+            self.lock_vault_with_notice("Auto-locked after inactivity");
         } else {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
@@ -2171,7 +2499,9 @@ impl Drop for PasswordManagerApp {
 }
 
 impl eframe::App for PasswordManagerApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.sync_capture_protection(frame);
+        self.check_os_security_events(ctx);
         self.poll_background_tasks(ctx);
         self.track_inactivity(ctx);
         self.check_clipboard_auto_clear(ctx);
@@ -2186,4 +2516,12 @@ impl eframe::App for PasswordManagerApp {
         self.render_splash_overlay(ctx, &palette);
         self.render_toast(ctx, &palette);
     }
+}
+
+fn spawn_hello_availability_check() -> PendingHelloCheck {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(check_hello_availability());
+    });
+    PendingHelloCheck { rx }
 }

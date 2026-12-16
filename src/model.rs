@@ -56,6 +56,15 @@ pub struct VaultSettings {
     /// Seconds before automatically clearing copied passwords from clipboard. `0` disables auto-clear.
     #[serde(default = "default_clipboard_clear_seconds")]
     pub clipboard_clear_seconds: u32,
+    /// Immediately lock the vault on OS session lock (`Win+L`), session disconnect, or system sleep.
+    #[serde(default = "default_true")]
+    pub lock_on_os_lock_or_sleep: bool,
+    /// Immediately lock the vault when the main window is minimized.
+    #[serde(default = "default_true")]
+    pub lock_on_minimize: bool,
+    /// Exclude the application window from screenshots and screen sharing (`SetWindowDisplayAffinity` on Windows).
+    #[serde(default = "default_true")]
+    pub screen_capture_protection: bool,
 }
 
 const fn default_auto_lock_minutes() -> u32 {
@@ -66,6 +75,10 @@ const fn default_clipboard_clear_seconds() -> u32 {
     30
 }
 
+const fn default_true() -> bool {
+    true
+}
+
 impl Default for VaultSettings {
     fn default() -> Self {
         Self {
@@ -73,6 +86,9 @@ impl Default for VaultSettings {
             auto_lock_minutes: default_auto_lock_minutes(),
             preferred_browser: BrowserChoice::SystemDefault,
             clipboard_clear_seconds: default_clipboard_clear_seconds(),
+            lock_on_os_lock_or_sleep: true,
+            lock_on_minimize: true,
+            screen_capture_protection: true,
         }
     }
 }
@@ -930,5 +946,20 @@ mod tests {
         // Non-password items (e.g. SecureNote) are never flagged stale
         stale.item_kind = ItemKind::SecureNote;
         assert!(!stale.is_password_stale_at(now));
+    }
+
+    #[test]
+    fn vault_settings_defaults_and_legacy_deserialization_enable_os_security() {
+        let defaults = VaultSettings::default();
+        assert!(defaults.lock_on_os_lock_or_sleep);
+        assert!(defaults.lock_on_minimize);
+        assert!(defaults.screen_capture_protection);
+
+        let legacy_json = r#"{"theme":"Dark","auto_lock_minutes":10}"#;
+        let parsed: VaultSettings = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.auto_lock_minutes, 10);
+        assert!(parsed.lock_on_os_lock_or_sleep);
+        assert!(parsed.lock_on_minimize);
+        assert!(parsed.screen_capture_protection);
     }
 }

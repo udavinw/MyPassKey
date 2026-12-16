@@ -28,6 +28,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Added pure-Rust SHA-1 k-Anonymity breach lookup (`src/breach.rs`) that runs strictly on demand when the user clicks **Check for breaches** in **Vault health** (zero automatic network activity).
   - Sends only the 5-character SHA-1 prefix over TLS 1.2+ with `Add-Padding: true` to `api.pwnedpasswords.com/range/{PREFIX}` on a background worker thread with live progress; raw passwords and full hashes never leave the device.
   - Added **Breached** sidebar filter, `Breached` table pills, breach exposure counts in **View Details → Security**, Vault Health score integration, and automatic clearing of a record's breach flag when its password is updated or the vault is locked.
+- **OS Session Lock & Screen-Capture Protection**:
+  - Added dedicated Windows session & power monitor (`src/os_security.rs`) registered with `WTSRegisterSessionNotification` (`WM_WTSSESSION_CHANGE`) and `RegisterSuspendResumeNotification` (`WM_POWERBROADCAST`) to immediately auto-lock, zeroize session memory, and wipe copied secrets on Windows lock (`Win+L`), session disconnect, or system sleep/Modern Standby.
+  - Added immediate auto-lock on window minimize (using both `egui` viewport state and Win32 `IsIconic`), safely deferring only if an in-flight rekey/export/import crypto save is finishing.
+  - Added **Screen-capture protection** (`SetWindowDisplayAffinity` with `WDA_EXCLUDEFROMCAPTURE` and automatic `WDA_MONITOR` fallback on older Windows 10 builds) to hide revealed secrets during screen sharing and screenshots, persisted in `VaultSettings` and `AppConfig` (active from startup & lock screen).
+  - Added **Security** toggle switches in **Settings** (`Lock on Windows lock & sleep`, `Lock on minimize`, `Screen-capture protection`), one-click status-bar and lock-screen capture-protection toggles, and a clear lock-screen notice explaining why the vault auto-locked.
+- **Windows Hello Quick Unlock**:
+  - Added optional biometric/PIN quick unlock via WinRT `UserConsentVerifier` (`IUserConsentVerifierInterop::RequestVerificationForWindowAsync`) paired with Windows DPAPI (`CryptProtectData` / `CryptUnprotectData` with `CRYPTPROTECT_UI_FORBIDDEN`, per-vault canonical path + salt entropy, and in-place heap zeroization before `LocalFree`) in `src/windows_hello.rs`.
+  - Keeps the master password as the sole root of trust: `.mpk` / `.mpkbackup` formats are unchanged, the master password is never stored, quick-unlock envelopes stay strictly device-local (`%APPDATA%\MyPassKey\hello\`), master-password changes automatically re-seal or invalidate stale tokens, and master-password unlock is always available as fallback.
+  - Added **Windows Hello Quick Unlock** toggle in **Settings → Security** (with live availability diagnostics and immediate enrollment verification) and an **Unlock with Windows Hello** action on the Lock Screen (`src/ui/lock_screen.rs`).
 
 ### Improvements & Changes
 - Scoped Vault Health (weak, reused, stale, and breach checks) to Login and Wi-Fi entries so Secure Notes, Payment Cards, and API/SSH keys are not falsely flagged.

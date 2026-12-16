@@ -10,7 +10,8 @@ use mypasskey::model::{
 };
 use mypasskey::storage::{
     apply_imported_vault, change_master_password, create_new_vault, export_encrypted_data,
-    read_encrypted_import, save_session, unlock_vault, ImportMode, VaultError,
+    read_encrypted_import, save_session, unlock_vault, unlock_vault_with_key, ImportMode,
+    VaultError,
 };
 
 #[test]
@@ -119,6 +120,66 @@ fn legacy_vault_json_without_password_history_deserializes_cleanly() {
     assert!(vault.entries[0].password_history.is_empty());
     assert!(vault.entries[0].tags.is_empty());
     assert!(vault.entries[0].custom_fields.is_empty());
+    assert!(vault.settings.lock_on_os_lock_or_sleep);
+    assert!(vault.settings.lock_on_minimize);
+    assert!(vault.settings.screen_capture_protection);
+}
+
+#[test]
+fn os_security_and_capture_protection_settings_round_trip_encrypted() {
+    let dir = std::env::temp_dir().join(format!("mypasskey_ossec_{}", uuid::Uuid::new_v4()));
+    let vault_path = dir.join("ossec.mpk");
+
+    let mut session = create_new_vault(&vault_path, "OsSecMaster#2026").unwrap();
+    assert!(session.data.settings.lock_on_os_lock_or_sleep);
+    assert!(session.data.settings.lock_on_minimize);
+    assert!(session.data.settings.screen_capture_protection);
+
+    session.data.settings.lock_on_os_lock_or_sleep = true;
+    session.data.settings.lock_on_minimize = false;
+    session.data.settings.screen_capture_protection = false;
+    save_session(&vault_path, &session).unwrap();
+    drop(session);
+
+    let reopened = unlock_vault(&vault_path, "OsSecMaster#2026").unwrap();
+    assert!(reopened.data.settings.lock_on_os_lock_or_sleep);
+    assert!(!reopened.data.settings.lock_on_minimize);
+    assert!(!reopened.data.settings.screen_capture_protection);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn quick_unlock_key_validates_salt_and_is_invalidated_by_master_password_rotation() {
+    let dir = std::env::temp_dir().join(format!("mypasskey_qkey_{}", uuid::Uuid::new_v4()));
+    let vault_path = dir.join("quick.mpk");
+
+    let mut session = create_new_vault(&vault_path, "InitialMaster#2026").unwrap();
+    let old_key = *session.key;
+    let old_salt = session.salt;
+
+    // Pre-derived key unlocks cleanly while master password matches.
+    let quick = unlock_vault_with_key(&vault_path, &old_key, &old_salt).unwrap();
+    assert_eq!(quick.salt, old_salt);
+    drop(quick);
+
+    // After rotating the master password, the previous key/salt must be rejected.
+    change_master_password(
+        &vault_path,
+        &mut session,
+        "InitialMaster#2026",
+        "NewMaster#2027",
+    )
+    .unwrap();
+    let new_key = *session.key;
+    let new_salt = session.salt;
+    drop(session);
+
+    assert!(unlock_vault_with_key(&vault_path, &old_key, &old_salt).is_err());
+    assert!(unlock_vault_with_key(&vault_path, &new_key, &old_salt).is_err());
+    assert!(unlock_vault_with_key(&vault_path, &new_key, &new_salt).is_ok());
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

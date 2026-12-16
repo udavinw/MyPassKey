@@ -9,8 +9,9 @@ use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 use crate::crypto::{
-    decrypt_backup_or_vault, decrypt_with_password, derive_key, encrypt_backup_with_password,
-    encrypt_with_key, generate_salt, CryptoError, KdfParams, KEY_LEN, SALT_LEN,
+    decrypt_backup_or_vault, decrypt_with_key, decrypt_with_password, derive_key,
+    encrypt_backup_with_password, encrypt_with_key, generate_salt, CryptoError, KdfParams, KEY_LEN,
+    SALT_LEN,
 };
 use crate::model::{ThemeMode, VaultData};
 
@@ -51,12 +52,29 @@ impl From<CryptoError> for VaultError {
     }
 }
 
-/// Non-sensitive local preferences storing only the user's chosen vault path and UI theme.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// Non-sensitive local preferences storing only the user's chosen vault path, UI theme,
+/// and startup screen-capture protection state.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub vault_path: Option<String>,
     #[serde(default)]
     pub last_theme: ThemeMode,
+    #[serde(default = "default_capture_protection")]
+    pub screen_capture_protection: bool,
+}
+
+const fn default_capture_protection() -> bool {
+    true
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            vault_path: None,
+            last_theme: ThemeMode::default(),
+            screen_capture_protection: default_capture_protection(),
+        }
+    }
 }
 
 /// Active decrypted session; all sensitive key & vault memory is zeroized automatically on drop.
@@ -117,6 +135,11 @@ pub fn save_app_config(cfg: &AppConfig) {
     if let Ok(json) = serde_json::to_string_pretty(cfg) {
         let _ = fs::write(path, json);
     }
+}
+
+/// Returns the per-user application data directory (`%APPDATA%\MyPassKey` on Windows).
+pub fn app_data_dir() -> Option<PathBuf> {
+    default_user_vault_dir()
 }
 
 /// Resolves the default user-writable vault directory (`%APPDATA%\MyPassKey` on Windows).
@@ -186,6 +209,29 @@ pub fn unlock_vault(path: &Path, master_password: &str) -> Result<UnlockedSessio
     let blob =
         fs::read(path).map_err(|e| VaultError::Io(format!("Could not read vault file: {e}")))?;
     let decrypted = decrypt_with_password(&blob, master_password)?;
+
+    let mut data: VaultData = serde_json::from_slice(&decrypted.plaintext)
+        .map_err(|e| VaultError::Serialization(format!("Vault data is corrupted: {e}")))?;
+    data.normalize();
+
+    Ok(UnlockedSession {
+        data,
+        key: decrypted.key,
+        salt: decrypted.salt,
+        kdf_params: decrypted.params,
+    })
+}
+
+/// Unlocks an encrypted `.mpk` vault using a pre-derived 256-bit key and expected salt
+/// (e.g. unwrapped via Windows Hello + DPAPI quick unlock).
+pub fn unlock_vault_with_key(
+    path: &Path,
+    key: &[u8; KEY_LEN],
+    expected_salt: &[u8; SALT_LEN],
+) -> Result<UnlockedSession, VaultError> {
+    let blob =
+        fs::read(path).map_err(|e| VaultError::Io(format!("Could not read vault file: {e}")))?;
+    let decrypted = decrypt_with_key(&blob, key, expected_salt)?;
 
     let mut data: VaultData = serde_json::from_slice(&decrypted.plaintext)
         .map_err(|e| VaultError::Serialization(format!("Vault data is corrupted: {e}")))?;

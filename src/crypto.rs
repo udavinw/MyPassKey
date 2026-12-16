@@ -9,6 +9,7 @@ use aes_gcm::{
 };
 use argon2::{Algorithm, Argon2, Params, Version};
 use rand::{rngs::OsRng, RngCore};
+use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 /// Production format magic (app-bound keyed Argon2id + AES-256-GCM AEAD).
@@ -307,6 +308,43 @@ pub fn decrypt_with_password(
     })
 }
 
+/// Validates the vault header, verifies its salt matches `expected_salt` in constant time,
+/// and decrypts + authenticates the payload with a pre-derived 256-bit vault key (used by
+/// device-local quick unlock such as Windows Hello).
+pub fn decrypt_with_key(
+    blob: &[u8],
+    key: &[u8; KEY_LEN],
+    expected_salt: &[u8; SALT_LEN],
+) -> Result<DecryptedBlob, CryptoError> {
+    let header = parse_header(blob)?;
+    if blob.get(0..8) != Some(VAULT_MAGIC_V2.as_slice()) {
+        return Err(CryptoError::InvalidFormat(
+            "File was not created by MyPassKey.",
+        ));
+    }
+    if !bool::from(header.salt.ct_eq(expected_salt)) {
+        return Err(CryptoError::DecryptionFailed);
+    }
+
+    let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| CryptoError::DecryptionFailed)?;
+    let plaintext = cipher
+        .decrypt(
+            Nonce::from_slice(header.nonce),
+            Payload {
+                msg: header.ciphertext,
+                aad: header.aad,
+            },
+        )
+        .map_err(|_| CryptoError::DecryptionFailed)?;
+
+    Ok(DecryptedBlob {
+        plaintext: Zeroizing::new(plaintext),
+        key: Zeroizing::new(*key),
+        salt: header.salt,
+        params: header.params,
+    })
+}
+
 /// Encrypts exported data into a dedicated `.mpkbackup` blob bound to MyPassKey's backup secret key
 /// and the user's Master / Admin password. Unreadable outside MyPassKey.
 pub fn encrypt_backup_with_password(
@@ -387,6 +425,22 @@ mod tests {
 
         let decrypted = decrypt_with_password(&encrypted, "CorrectHorseBatteryStaple!").unwrap();
         assert_eq!(&*decrypted.plaintext, secret);
+
+        // Key-based decrypt (Windows Hello quick unlock path) succeeds only with exact key & salt.
+        let key_decrypted = decrypt_with_key(&encrypted, &key, &salt).unwrap();
+        assert_eq!(&*key_decrypted.plaintext, secret);
+        let mut wrong_salt = salt;
+        wrong_salt[0] ^= 0x01;
+        assert!(matches!(
+            decrypt_with_key(&encrypted, &key, &wrong_salt),
+            Err(CryptoError::DecryptionFailed)
+        ));
+        let mut wrong_key = *key;
+        wrong_key[0] ^= 0x01;
+        assert!(matches!(
+            decrypt_with_key(&encrypted, &wrong_key, &salt),
+            Err(CryptoError::DecryptionFailed)
+        ));
 
         let wrong = decrypt_with_password(&encrypted, "WrongPassword");
         assert!(matches!(wrong, Err(CryptoError::DecryptionFailed)));

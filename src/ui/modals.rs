@@ -14,13 +14,14 @@ use mypasskey::storage::ImportMode;
 use mypasskey::{APP_COPYRIGHT_NOTICE, APP_WEBSITE_DISPLAY, APP_WEBSITE_URL};
 
 use crate::icons::{draw_app_logo, icon_button, paint_icon, Icon};
+use crate::os_security::CaptureProtectionStatus;
 use crate::theme::{bold_family, semibold_family, Palette, RADIUS_LG, RADIUS_MD};
 
 use super::widgets::{
     alert, avatar, card, colorized_password_job, eyebrow, form_label, item_kind_icon, modal_footer,
     paint_icon_tile, password_input, pill, render_generator_controls, render_segmented_strength,
-    segmented, settings_row, show_modal, subtle_divider, text_input, Btn, ModalSpec, PasswordInput,
-    Tone,
+    segmented, settings_row, show_modal, subtle_divider, text_input, toggle_switch, Btn, ModalSpec,
+    PasswordInput, Tone,
 };
 use super::{CategoryFilter, EntryForm, PasswordManagerApp, PendingDeleteConfirm, ToastKind};
 
@@ -691,6 +692,24 @@ impl PasswordManagerApp {
             .as_ref()
             .map_or(30, |s| s.data.settings.clipboard_clear_seconds);
         let mut new_clip_clear = current_clip_clear;
+        let current_lock_on_os = self
+            .session
+            .as_ref()
+            .map_or(true, |s| s.data.settings.lock_on_os_lock_or_sleep);
+        let mut new_lock_on_os = current_lock_on_os;
+        let current_lock_on_min = self
+            .session
+            .as_ref()
+            .map_or(true, |s| s.data.settings.lock_on_minimize);
+        let mut new_lock_on_min = current_lock_on_min;
+        let current_capture_prot = self.screen_capture_protection;
+        let mut new_capture_prot = current_capture_prot;
+        let capture_prot_status = self.capture_protection_status;
+        let capture_prot_supported = CaptureProtectionStatus::is_supported_platform();
+        let current_hello_enrolled = self.hello_enrolled;
+        let mut new_hello_enrolled = current_hello_enrolled;
+        let hello_avail = self.hello_availability.clone();
+        let hello_busy = self.pending_hello_enroll.is_some();
         let mut new_theme = self.theme_mode;
         let current_browser = self.preferred_browser();
         let browser_options = self.installed_browsers.clone();
@@ -743,6 +762,75 @@ impl PasswordManagerApp {
                                     ui.selectable_value(&mut new_timeout, opt, timeout_label(opt));
                                 }
                             });
+                    },
+                );
+                subtle_divider(ui, p);
+                settings_row(
+                    ui,
+                    p,
+                    if cfg!(windows) {
+                        "Lock on Windows lock & sleep"
+                    } else {
+                        "Lock on OS lock & sleep"
+                    },
+                    "Lock immediately on Windows lock (Win+L), disconnect, or system sleep.",
+                    48.0,
+                    |ui| {
+                        toggle_switch(ui, p, &mut new_lock_on_os, true);
+                    },
+                );
+                subtle_divider(ui, p);
+                settings_row(
+                    ui,
+                    p,
+                    "Lock on minimize",
+                    "Lock the vault immediately whenever this window is minimized.",
+                    48.0,
+                    |ui| {
+                        toggle_switch(ui, p, &mut new_lock_on_min, true);
+                    },
+                );
+                subtle_divider(ui, p);
+                let capture_desc = if !capture_prot_supported {
+                    "Hide window during screen sharing (Windows SetWindowDisplayAffinity only)."
+                } else if capture_prot_status == CaptureProtectionStatus::BlackedOutMonitorOnly {
+                    "Hide revealed secrets from screenshots & screen sharing (blackout mode active)."
+                } else {
+                    "Hide revealed secrets from screenshots & screen sharing (SetWindowDisplayAffinity)."
+                };
+                settings_row(
+                    ui,
+                    p,
+                    "Screen-capture protection",
+                    capture_desc,
+                    48.0,
+                    |ui| {
+                        toggle_switch(ui, p, &mut new_capture_prot, capture_prot_supported);
+                    },
+                );
+                subtle_divider(ui, p);
+                let hello_desc = if hello_busy {
+                    "Waiting for Windows Hello verification…".to_owned()
+                } else if current_hello_enrolled && hello_avail.is_available() {
+                    "Enabled for this vault on this PC. Master password remains the root of trust."
+                        .to_owned()
+                } else {
+                    hello_avail.description()
+                };
+                let hello_can_toggle =
+                    !busy_rekey && !hello_busy && (hello_avail.is_available() || current_hello_enrolled);
+                settings_row(
+                    ui,
+                    p,
+                    "Windows Hello Quick Unlock",
+                    &hello_desc,
+                    48.0,
+                    |ui| {
+                        if hello_busy {
+                            ui.spinner();
+                        } else {
+                            toggle_switch(ui, p, &mut new_hello_enrolled, hello_can_toggle);
+                        }
                     },
                 );
                 subtle_divider(ui, p);
@@ -1109,6 +1197,42 @@ impl PasswordManagerApp {
             self.last_activity = Instant::now();
             if self.persist_session() {
                 self.show_toast("Auto-lock updated", ToastKind::Success);
+            }
+        }
+        if new_lock_on_os != current_lock_on_os {
+            if let Some(session) = &mut self.session {
+                session.data.settings.lock_on_os_lock_or_sleep = new_lock_on_os;
+            }
+            if self.persist_session() {
+                let msg = if new_lock_on_os {
+                    "Auto-lock on Windows lock & sleep enabled"
+                } else {
+                    "Auto-lock on Windows lock & sleep disabled"
+                };
+                self.show_toast(msg, ToastKind::Success);
+            }
+        }
+        if new_lock_on_min != current_lock_on_min {
+            if let Some(session) = &mut self.session {
+                session.data.settings.lock_on_minimize = new_lock_on_min;
+            }
+            if self.persist_session() {
+                let msg = if new_lock_on_min {
+                    "Auto-lock on minimize enabled"
+                } else {
+                    "Auto-lock on minimize disabled"
+                };
+                self.show_toast(msg, ToastKind::Success);
+            }
+        }
+        if new_capture_prot != current_capture_prot {
+            self.set_screen_capture_protection_enabled(new_capture_prot, true);
+        }
+        if new_hello_enrolled != current_hello_enrolled && !hello_busy && !busy_rekey {
+            if new_hello_enrolled {
+                self.start_enable_windows_hello();
+            } else {
+                self.disable_windows_hello();
             }
         }
         if new_clip_clear != current_clip_clear {

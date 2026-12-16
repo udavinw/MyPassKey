@@ -1346,6 +1346,69 @@ pub fn modal_footer(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     );
 }
 
+/// A pill-shaped on/off toggle switch suitable for settings rows.
+/// Returns `true` when the user toggles the state.
+pub fn toggle_switch(ui: &mut Ui, p: &Palette, on: &mut bool, enabled: bool) -> bool {
+    let size = Vec2::new(40.0, 22.0);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
+
+    let toggled = enabled && resp.clicked();
+    if toggled {
+        *on = !*on;
+    }
+
+    if ui.is_rect_visible(rect) {
+        let hovered = enabled && (resp.hovered() || resp.has_focus());
+        let alpha = if enabled { 1.0 } else { 0.45 };
+        let track_r = CornerRadius::same(11);
+        let (track_fill, track_stroke) = if *on {
+            (
+                mul_alpha(if hovered { p.accent_hover } else { p.accent }, alpha),
+                Stroke::NONE,
+            )
+        } else {
+            (
+                mul_alpha(if hovered { p.bg_hover } else { p.bg_input }, alpha),
+                Stroke::new(1.0_f32, mul_alpha(p.border_strong, alpha)),
+            )
+        };
+        ui.painter().rect(
+            rect,
+            track_r,
+            track_fill,
+            track_stroke,
+            egui::StrokeKind::Inside,
+        );
+
+        let knob_r = 7.5;
+        let knob_x = if *on {
+            rect.right() - 11.0
+        } else {
+            rect.left() + 11.0
+        };
+        let knob_fill = if *on {
+            mul_alpha(p.on_accent, alpha)
+        } else {
+            mul_alpha(p.text_muted, alpha)
+        };
+        ui.painter()
+            .circle_filled(egui::pos2(knob_x, rect.center().y), knob_r, knob_fill);
+    }
+
+    let resp = if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
+    let _ = resp;
+    toggled
+}
+
 /// A settings row: title + description on the left, control on the right.
 pub fn settings_row(
     ui: &mut Ui,

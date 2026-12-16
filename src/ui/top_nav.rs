@@ -9,6 +9,7 @@ use mypasskey::model::ThemeMode;
 use mypasskey::password_gen::generate_password;
 
 use crate::icons::{draw_app_logo, icon_button, paint_icon, Icon};
+use crate::os_security::CaptureProtectionStatus;
 use crate::theme::{bold_family, semibold_family, Palette, RADIUS_MD};
 
 use super::widgets::{mul_alpha, text_width, Btn};
@@ -206,6 +207,9 @@ impl PasswordManagerApp {
         if trigger_settings {
             self.drawer_open = false;
             self.show_settings_modal = true;
+            if !self.hello_availability.is_available() {
+                self.refresh_hello_availability();
+            }
         }
         if trigger_lock {
             self.lock_vault(Some("Vault locked"));
@@ -341,7 +345,10 @@ impl PasswordManagerApp {
         let lock_timer = self.remaining_auto_lock_short();
         let clip_remaining = self.clipboard_clear_remaining();
         let narrow = ctx.screen_rect().width() < 760.0;
+        let capture_supported = CaptureProtectionStatus::is_supported_platform();
+        let capture_active = self.capture_protection_status.is_active();
         let mut trigger_clear_clip = false;
+        let mut trigger_toggle_capture = false;
 
         egui::TopBottomPanel::bottom("security_status_bar")
             .show_separator_line(false)
@@ -406,6 +413,43 @@ impl PasswordManagerApp {
                         let (cr, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
                         paint_icon(ui.painter(), cr, Icon::Clock, p.text_muted);
 
+                        if capture_supported {
+                            status_dot(ui, p);
+                            let (cap_icon, cap_label, cap_color, cap_tip) = if capture_active {
+                                (
+                                    Icon::EyeOff,
+                                    if narrow { "Hidden" } else { "Capture blocked" },
+                                    p.success,
+                                    "Screen-capture protection is ON (SetWindowDisplayAffinity) — \
+                                     window is hidden from screenshots & screen sharing. Click to disable.",
+                                )
+                            } else {
+                                (
+                                    Icon::Eye,
+                                    if narrow { "Visible" } else { "Capture allowed" },
+                                    p.warning,
+                                    "Screen-capture protection is OFF — window may be captured by \
+                                     screenshots or screen sharing. Click to enable.",
+                                )
+                            };
+                            let resp = ui
+                                .add(
+                                    egui::Label::new(
+                                        RichText::new(cap_label)
+                                            .font(FontId::new(11.5, semibold_family()))
+                                            .color(cap_color),
+                                    )
+                                    .sense(Sense::click()),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(cap_tip);
+                            if resp.clicked() {
+                                trigger_toggle_capture = true;
+                            }
+                            let (sr, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                            paint_icon(ui.painter(), sr, cap_icon, cap_color);
+                        }
+
                         if let Some(secs) = clip_remaining {
                             status_dot(ui, p);
                             let resp = ui
@@ -431,6 +475,9 @@ impl PasswordManagerApp {
 
         if trigger_clear_clip {
             self.clear_clipboard(true);
+        }
+        if trigger_toggle_capture {
+            self.set_screen_capture_protection_enabled(!self.screen_capture_protection, true);
         }
     }
 }

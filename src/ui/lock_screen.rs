@@ -11,6 +11,7 @@ use mypasskey::model::ThemeMode;
 use mypasskey::{APP_COPYRIGHT_NOTICE, APP_WEBSITE_DISPLAY, APP_WEBSITE_URL};
 
 use crate::icons::{draw_app_logo, icon_button, paint_app_logo, paint_icon, Icon};
+use crate::os_security::CaptureProtectionStatus;
 use crate::theme::{bold_family, semibold_family, Palette, RADIUS_LG, RADIUS_MD};
 
 use super::widgets::{
@@ -61,12 +62,19 @@ impl PasswordManagerApp {
                     full
                 };
 
-                // Theme toggle, top-right of the form area.
+                // Top-right utility buttons (screen-capture protection + theme toggle).
+                let show_capture_btn = CaptureProtectionStatus::is_supported_platform();
+                let bar_w = if show_capture_btn { 76.0 } else { 36.0 };
                 let toggle_rect = Rect::from_min_size(
-                    egui::pos2(form_rect.right() - 52.0, form_rect.top() + 16.0),
-                    Vec2::splat(36.0),
+                    egui::pos2(form_rect.right() - bar_w - 16.0, form_rect.top() + 16.0),
+                    Vec2::new(bar_w, 36.0),
                 );
-                let mut toggle_ui = ui.new_child(egui::UiBuilder::new().max_rect(toggle_rect));
+                let mut toggle_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(toggle_rect)
+                        .layout(Layout::right_to_left(Align::Center)),
+                );
+                toggle_ui.spacing_mut().item_spacing.x = 4.0;
                 let (icon, tip) = match self.theme_mode {
                     ThemeMode::Dark => (Icon::Sun, "Switch to light theme"),
                     ThemeMode::Light => (Icon::Moon, "Switch to dark theme"),
@@ -82,6 +90,37 @@ impl PasswordManagerApp {
                 .clicked()
                 {
                     self.toggle_theme();
+                }
+                if show_capture_btn {
+                    let active = self.capture_protection_status.is_active();
+                    let (cap_icon, cap_tip, cap_tint) = if active {
+                        (
+                            Icon::EyeOff,
+                            "Screen-capture protection is ON — click to disable",
+                            p.success,
+                        )
+                    } else {
+                        (
+                            Icon::Eye,
+                            "Screen-capture protection is OFF — click to enable",
+                            p.text_muted,
+                        )
+                    };
+                    if icon_button(
+                        &mut toggle_ui,
+                        cap_icon,
+                        cap_tip,
+                        36.0,
+                        cap_tint,
+                        p.bg_hover,
+                    )
+                    .clicked()
+                    {
+                        self.set_screen_capture_protection_enabled(
+                            !self.screen_capture_protection,
+                            true,
+                        );
+                    }
                 }
 
                 let mut form_ui = ui.new_child(
@@ -251,10 +290,11 @@ impl PasswordManagerApp {
     }
 
     fn render_lock_form(&mut self, ctx: &egui::Context, ui: &mut Ui, p: &Palette, split: bool) {
-        let busy = self.pending_auth.is_some();
+        let busy = self.pending_auth.is_some() || self.pending_hello_unlock.is_some();
         let interactive = self.splash.is_none() && !busy;
         let width = ui.available_width();
         let mut submit = false;
+        let mut trigger_hello = false;
 
         if !split {
             ui.vertical_centered(|ui| {
@@ -365,6 +405,13 @@ impl PasswordManagerApp {
             });
         ui.add_space(18.0);
 
+        if let Some(notice) = &self.auto_lock_notice {
+            if self.auth_error.is_none() {
+                alert(ui, p, Tone::Accent, notice);
+                ui.add_space(12.0);
+            }
+        }
+
         // ---- Password fields ------------------------------------------------
         form_label(ui, "Master password", p);
         let resp = password_input(
@@ -380,6 +427,9 @@ impl PasswordManagerApp {
                 leading_icon: Some(Icon::Lock),
             },
         );
+        if resp.changed() {
+            self.auto_lock_notice = None;
+        }
         if self.needs_master_focus && interactive {
             resp.request_focus();
             self.needs_master_focus = false;
@@ -437,7 +487,9 @@ impl PasswordManagerApp {
                     ui.horizontal(|ui| {
                         ui.spinner();
                         ui.label(
-                            RichText::new(if self.vault_exists {
+                            RichText::new(if self.pending_hello_unlock.is_some() {
+                                "Waiting for Windows Hello…"
+                            } else if self.vault_exists {
                                 "Deriving key with Argon2id…"
                             } else {
                                 "Creating encrypted vault…"
@@ -471,6 +523,20 @@ impl PasswordManagerApp {
                 .clicked()
             {
                 submit = true;
+            }
+            if self.vault_exists && self.hello_enrolled && self.hello_availability.is_available() {
+                ui.add_space(10.0);
+                if Btn::secondary("Unlock with Windows Hello")
+                    .icon(Icon::Fingerprint)
+                    .width(width)
+                    .height(42.0)
+                    .enabled(interactive && cooldown_remaining.is_none())
+                    .tooltip("Quick unlock using Windows Hello (Face, Fingerprint, or PIN)")
+                    .show(ui, p)
+                    .clicked()
+                {
+                    trigger_hello = true;
+                }
             }
         }
 
@@ -512,7 +578,9 @@ impl PasswordManagerApp {
         if pick_new {
             self.pick_new_vault_location();
         }
-        if submit && interactive {
+        if trigger_hello && interactive {
+            self.attempt_windows_hello_unlock();
+        } else if submit && interactive {
             if self.vault_exists {
                 self.attempt_unlock_vault();
             } else {
