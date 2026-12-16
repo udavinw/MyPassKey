@@ -20,10 +20,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Added 4 new encrypted item types alongside Logins (`src/model.rs`, `src/ui/modals.rs`, `src/ui/detail.rs`): **Secure Notes**, **Payment Cards** (cardholder, masked card number with last-4 preview, expiry, masked CVV, brand), **Wi-Fi Credentials** (SSID, security protocol, password), and **API / SSH Keys** (Key ID, secret/private key, optional public key, endpoint).
   - Added arbitrary **Custom Fields** (`label`, `value`, `hidden` secret toggle) per item with per-field reveal and clipboard auto-clear on hidden fields.
   - Added multi-label **Tags** (`#tag`) alongside categories with comma/Enter entry, existing-tag quick suggestions, sidebar **Tags** filter section (`src/ui/sidebar.rs`), toolbar **Item Type** filter (`src/ui/list.rs`), and expanded `Ctrl+K` global search across tags, custom fields, item types, cardholders, and SSIDs.
+- **Smarter Password Strength (`zxcvbn`-Style) & Stale Password Alerts**:
+  - Upgraded `src/password_gen.rs` with a pure-Rust `zxcvbn`-style minimum-guess-cost pattern analyzer detecting common breached passwords, dictionary words, l33t substitutions (e.g. `P@ssw0rd!`), QWERTY keyboard walks (e.g. `Qwerty1234!`), alphanumeric sequences, repeated characters/substrings, and years/dates (e.g. `Summer2026!`) while keeping strong multi-word Diceware passphrases accurate.
+  - Added actionable pattern warnings directly under the strength meter (`src/ui/widgets.rs`) and inside the **View Details → Security** insights card (`src/ui/detail.rs`).
+  - Added **Stale Password Alerts (>1 year)**: tracks `password_updated_at` per entry (`src/model.rs`, with fallback to `updated_at` for existing `v1.0.0` vaults), flags stale passwords in **Vault Health** (`Stale (>1 yr)` sidebar filter, `Stale` row pill, health score impact, and password age insight in View Details).
+- **Opt-In Breach Check (HIBP k-Anonymity)**:
+  - Added pure-Rust SHA-1 k-Anonymity breach lookup (`src/breach.rs`) that runs strictly on demand when the user clicks **Check for breaches** in **Vault health** (zero automatic network activity).
+  - Sends only the 5-character SHA-1 prefix over TLS 1.2+ with `Add-Padding: true` to `api.pwnedpasswords.com/range/{PREFIX}` on a background worker thread with live progress; raw passwords and full hashes never leave the device.
+  - Added **Breached** sidebar filter, `Breached` table pills, breach exposure counts in **View Details → Security**, Vault Health score integration, and automatic clearing of a record's breach flag when its password is updated or the vault is locked.
 
 ### Improvements & Changes
-- Scoped Vault Health (weak & reused password checks) to Login and Wi-Fi entries so Secure Notes, Payment Cards, and API/SSH keys are not falsely flagged.
-- Added unit and integration tests covering password archiving, history retention cap, non-destructive restore, Diceware wordlist integrity and passphrase options, multi-type items, custom fields, tags, encrypted `.mpk` / `.mpkbackup` zero-plaintext verification, and legacy `v1.0.0` vault backward compatibility.
+- Scoped Vault Health (weak, reused, stale, and breach checks) to Login and Wi-Fi entries so Secure Notes, Payment Cards, and API/SSH keys are not falsely flagged.
+- Added unit and integration tests covering password archiving, history retention cap, non-destructive restore, Diceware wordlist integrity and passphrase options, multi-type items, custom fields, tags, `zxcvbn`-style pattern detection, stale password age checks, HIBP k-Anonymity SHA-1/prefix/padding parsing, encrypted `.mpk` / `.mpkbackup` zero-plaintext verification, and legacy `v1.0.0` vault backward compatibility.
 
 ### Bug Fixes
 - _No bug fixes recorded yet for this release cycle._

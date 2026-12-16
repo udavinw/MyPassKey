@@ -1,6 +1,6 @@
 //! Core data models for encrypted vault contents, settings, categories, and 30-day Recycle Bin.
 
-use chrono::{Local, Utc};
+use chrono::{Local, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::Zeroize;
@@ -10,6 +10,7 @@ use crate::browser::BrowserChoice;
 pub const DEFAULT_CATEGORIES: &[&str] = &["Personal", "Work", "Social", "Finance"];
 pub const RECYCLE_BIN_RETENTION_DAYS: i64 = 30;
 pub const MAX_PASSWORD_HISTORY: usize = 20;
+pub const STALE_PASSWORD_DAYS: i64 = 365;
 const SECONDS_PER_DAY: i64 = 86_400;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -285,6 +286,9 @@ pub struct PasswordEntry {
     pub favorite: bool,
     pub created_at: String,
     pub updated_at: String,
+    /// Unix timestamp (UTC seconds) when the active password was last set or changed.
+    #[serde(default)]
+    pub password_updated_at: Option<i64>,
     /// Previous passwords archived automatically whenever the password changes (newest first).
     #[serde(default)]
     pub password_history: Vec<PasswordHistoryItem>,
@@ -317,6 +321,7 @@ impl Zeroize for PasswordEntry {
         self.favorite = false;
         self.created_at.zeroize();
         self.updated_at.zeroize();
+        self.password_updated_at = None;
         for item in &mut self.password_history {
             item.zeroize();
         }
@@ -336,6 +341,7 @@ impl PasswordEntry {
         favorite: bool,
     ) -> Self {
         let now = current_timestamp();
+        let password_updated_at = (!password.is_empty()).then(|| Utc::now().timestamp());
         Self {
             id: Uuid::new_v4().to_string(),
             item_kind: ItemKind::Login,
@@ -353,6 +359,7 @@ impl PasswordEntry {
             favorite,
             created_at: now.clone(),
             updated_at: now,
+            password_updated_at,
             password_history: Vec::new(),
             deleted_at: None,
         }
@@ -370,6 +377,7 @@ impl PasswordEntry {
             return false;
         }
         let previous = std::mem::replace(&mut self.password, new_password);
+        self.password_updated_at = (!self.password.is_empty()).then(|| Utc::now().timestamp());
         if !previous.is_empty() {
             self.password_history.insert(
                 0,
@@ -430,6 +438,36 @@ impl PasswordEntry {
 
     pub fn has_tag(&self, tag: &str) -> bool {
         self.tags.iter().any(|t| t.eq_ignore_ascii_case(tag))
+    }
+
+    /// Age of the active password in whole days relative to `now_ts`, or `None` if no password.
+    pub fn password_age_days_at(&self, now_ts: i64) -> Option<i64> {
+        if self.password.is_empty() {
+            return None;
+        }
+        let changed_ts = self
+            .password_updated_at
+            .or_else(|| parse_entry_timestamp(&self.updated_at))
+            .or_else(|| parse_entry_timestamp(&self.created_at))?;
+        Some((now_ts - changed_ts).max(0) / SECONDS_PER_DAY)
+    }
+
+    /// Age of the active password in whole days relative to the current UTC clock.
+    pub fn password_age_days(&self) -> Option<i64> {
+        self.password_age_days_at(Utc::now().timestamp())
+    }
+
+    /// Returns `true` when a password-checked item's password has not been rotated for
+    /// at least [`STALE_PASSWORD_DAYS`] (365 days).
+    pub fn is_password_stale_at(&self, now_ts: i64) -> bool {
+        self.item_kind.checks_password_health()
+            && self
+                .password_age_days_at(now_ts)
+                .is_some_and(|days| days >= STALE_PASSWORD_DAYS)
+    }
+
+    pub fn is_password_stale(&self) -> bool {
+        self.is_password_stale_at(Utc::now().timestamp())
     }
 
     pub const fn is_deleted(&self) -> bool {
@@ -689,6 +727,12 @@ pub fn current_timestamp() -> String {
     Local::now().format("%Y-%m-%d %H:%M").to_string()
 }
 
+fn parse_entry_timestamp(ts: &str) -> Option<i64> {
+    NaiveDateTime::parse_from_str(ts.trim(), "%Y-%m-%d %H:%M")
+        .ok()
+        .map(|dt| dt.and_utc().timestamp())
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -839,5 +883,52 @@ mod tests {
                 ("prod".to_owned(), 2),
             ]
         );
+    }
+
+    #[test]
+    fn stale_password_detection_flags_over_one_year_and_legacy_timestamps() {
+        let now = 1_800_000_000_i64;
+        let mut fresh = PasswordEntry::new(
+            "Fresh".into(),
+            "u".into(),
+            "Strong#Pass99".into(),
+            String::new(),
+            "Personal".into(),
+            String::new(),
+            false,
+        );
+        fresh.password_updated_at = Some(now - 30 * SECONDS_PER_DAY);
+        assert_eq!(fresh.password_age_days_at(now), Some(30));
+        assert!(!fresh.is_password_stale_at(now));
+
+        let mut stale = PasswordEntry::new(
+            "Old".into(),
+            "u".into(),
+            "Strong#Pass99".into(),
+            String::new(),
+            "Personal".into(),
+            String::new(),
+            false,
+        );
+        stale.password_updated_at = Some(now - (STALE_PASSWORD_DAYS + 10) * SECONDS_PER_DAY);
+        assert!(stale.is_password_stale_at(now));
+
+        // Legacy entries without `password_updated_at` fall back to `updated_at` string
+        let mut legacy = PasswordEntry::new(
+            "Legacy".into(),
+            "u".into(),
+            "Strong#Pass99".into(),
+            String::new(),
+            "Personal".into(),
+            String::new(),
+            false,
+        );
+        legacy.password_updated_at = None;
+        legacy.updated_at = "2024-01-15 10:00".to_owned();
+        assert!(legacy.is_password_stale_at(now));
+
+        // Non-password items (e.g. SecureNote) are never flagged stale
+        stale.item_kind = ItemKind::SecureNote;
+        assert!(!stale.is_password_stale_at(now));
     }
 }

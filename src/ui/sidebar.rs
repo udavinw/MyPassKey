@@ -99,12 +99,19 @@ impl PasswordManagerApp {
         let tags_with_counts = session.data.tags_with_counts();
         let weak_count = self.health.weak_count();
         let reused_count = self.health.reused_count();
+        let stale_count = self.health.stale_count();
+        let breached_count = self.health.breached_count();
         let score = self.health.score();
+        let breach_busy = self
+            .pending_breach
+            .as_ref()
+            .map(|t| (t.done_prefixes, t.total_prefixes));
 
         let mut new_filter: Option<CategoryFilter> = None;
         let mut category_to_delete: Option<String> = None;
         let mut category_to_add: Option<String> = None;
         let mut trigger_generator = false;
+        let mut trigger_breach_check = false;
 
         ui.spacing_mut().item_spacing.y = 2.0;
 
@@ -245,6 +252,20 @@ impl PasswordManagerApp {
                         Icon::Repeat,
                         Tone::Warning,
                     ),
+                    (
+                        CategoryFilter::Stale,
+                        "Stale (>1 yr)",
+                        stale_count,
+                        Icon::Clock,
+                        Tone::Warning,
+                    ),
+                    (
+                        CategoryFilter::Breached,
+                        "Breached",
+                        breached_count,
+                        Icon::ShieldCheck,
+                        Tone::Danger,
+                    ),
                 ] {
                     let selected = self.filter == filter;
                     let resp = sidebar_nav_row(
@@ -266,6 +287,36 @@ impl PasswordManagerApp {
                     );
                     if resp.clicked() {
                         new_filter = Some(filter);
+                    }
+                }
+                ui.add_space(6.0);
+                let check_w = ui.available_width();
+                if let Some((done, total)) = breach_busy {
+                    ui.horizontal(|ui| {
+                        ui.add_space(8.0);
+                        ui.spinner();
+                        let txt = if total > 0 {
+                            format!("Checking {done}/{total}…")
+                        } else {
+                            "Checking breaches…".to_owned()
+                        };
+                        ui.label(RichText::new(txt).size(11.5).color(p.text_muted));
+                    });
+                } else {
+                    let lbl = if self.breach_checked_once {
+                        "Re-check breaches"
+                    } else {
+                        "Check for breaches"
+                    };
+                    if Btn::secondary(lbl)
+                        .icon(Icon::ShieldCheck)
+                        .small()
+                        .width(check_w)
+                        .tooltip("Opt-in HIBP k-Anonymity check: sends only the first 5 chars of each SHA-1 hash — passwords never leave your device.")
+                        .show(ui, p)
+                        .clicked()
+                    {
+                        trigger_breach_check = true;
                     }
                 }
             });
@@ -491,6 +542,9 @@ impl PasswordManagerApp {
             self.generated_preview = generate_password(&self.generator_opts);
             self.show_generator_modal = true;
             self.drawer_open = false;
+        }
+        if trigger_breach_check {
+            self.start_breach_check();
         }
         if let Some(new_cat) = category_to_add {
             if let Some(session) = &mut self.session {

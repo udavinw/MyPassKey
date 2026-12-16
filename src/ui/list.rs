@@ -35,6 +35,7 @@ struct ListActions {
     empty_bin: bool,
     sort: Option<SortColumn>,
     new_entry: bool,
+    run_breach_check: bool,
     set_browser: Option<BrowserChoice>,
     set_kind_filter: Option<Option<ItemKind>>,
 }
@@ -447,7 +448,18 @@ impl PasswordManagerApp {
                             );
                             title_right = r.left() - 5.0;
                         }
-                        if self.health.is_weak(&entry.id) {
+                        if self.health.is_breached(&entry.id) {
+                            let (fg, bg) = Tone::Danger.colors(p);
+                            let r = paint_pill_right(
+                                ui.painter(),
+                                egui::pos2(title_right, title_rect.center().y),
+                                "Breached",
+                                None,
+                                fg,
+                                bg,
+                            );
+                            title_right = r.left() - 5.0;
+                        } else if self.health.is_weak(&entry.id) {
                             let (fg, bg) = Tone::Danger.colors(p);
                             let r = paint_pill_right(
                                 ui.painter(),
@@ -464,6 +476,17 @@ impl PasswordManagerApp {
                                 ui.painter(),
                                 egui::pos2(title_right, title_rect.center().y),
                                 "Reused",
+                                None,
+                                fg,
+                                bg,
+                            );
+                            title_right = r.left() - 5.0;
+                        } else if self.health.is_stale(&entry.id) {
+                            let (fg, bg) = Tone::Warning.colors(p);
+                            let r = paint_pill_right(
+                                ui.painter(),
+                                egui::pos2(title_right, title_rect.center().y),
+                                "Stale",
                                 None,
                                 fg,
                                 bg,
@@ -841,6 +864,32 @@ impl PasswordManagerApp {
                 "Each item uses a unique password. Nice work.",
                 false,
             ),
+            CategoryFilter::Stale => (
+                Icon::ShieldCheck,
+                Tone::Success,
+                "No stale passwords",
+                "Every saved password has been updated within the past year.",
+                false,
+            ),
+            CategoryFilter::Breached => {
+                if self.breach_checked_once {
+                    (
+                        Icon::ShieldCheck,
+                        Tone::Success,
+                        "No breached passwords found",
+                        "None of your checked passwords appeared in known HIBP data breaches.",
+                        false,
+                    )
+                } else {
+                    (
+                        Icon::ShieldCheck,
+                        Tone::Accent,
+                        "Breach check is opt-in",
+                        "Run a manual k-Anonymity check against Have I Been Pwned. Only the first 5 SHA-1 hash characters are sent; passwords never leave this device.",
+                        false,
+                    )
+                }
+            }
             CategoryFilter::Favorites => (
                 Icon::Star,
                 Tone::Warning,
@@ -889,6 +938,19 @@ impl PasswordManagerApp {
                 {
                     acts.new_entry = true;
                 }
+            } else if self.filter == CategoryFilter::Breached && self.pending_breach.is_none() {
+                ui.add_space(16.0);
+                if Btn::primary(if self.breach_checked_once {
+                    "Re-check for breaches"
+                } else {
+                    "Check for breaches"
+                })
+                .icon(Icon::ShieldCheck)
+                .show(ui, p)
+                .clicked()
+                {
+                    acts.run_breach_check = true;
+                }
             }
         });
     }
@@ -896,6 +958,9 @@ impl PasswordManagerApp {
     fn apply_list_actions(&mut self, acts: ListActions) {
         if acts.new_entry {
             self.start_new_entry();
+        }
+        if acts.run_breach_check {
+            self.start_breach_check();
         }
         if let Some(browser) = acts.set_browser {
             self.set_preferred_browser(browser);

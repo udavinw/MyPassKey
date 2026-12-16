@@ -17,6 +17,7 @@ use arboard::Clipboard;
 use egui::{
     Align2, CornerRadius, FontId, Frame, Id, Key, Margin, Modifiers, RichText, Sense, Stroke, Vec2,
 };
+use mypasskey::breach::{check_hashes_against_hibp, BreachError, PasswordHashQuery};
 use mypasskey::browser::{detect_installed_browsers, open_url_in_browser, BrowserChoice};
 use mypasskey::model::{
     normalize_tags, ApiKeyDetails, CardDetails, CustomField, ItemKind, PasswordEntry, ThemeMode,
@@ -43,6 +44,8 @@ pub(super) enum CategoryFilter {
     Tag(String),
     Weak,
     Reused,
+    Stale,
+    Breached,
     RecycleBin,
 }
 
@@ -55,6 +58,8 @@ impl CategoryFilter {
             Self::Tag(t) => format!("#{t}"),
             Self::Weak => "Weak Passwords".to_owned(),
             Self::Reused => "Reused Passwords".to_owned(),
+            Self::Stale => "Stale Passwords (>1 yr)".to_owned(),
+            Self::Breached => "Breached Passwords".to_owned(),
             Self::RecycleBin => "Recycle Bin".to_owned(),
         }
     }
@@ -76,14 +81,21 @@ pub(super) struct VaultHealth {
     weak_ids: HashSet<String>,
     /// Record id -> number of *other* active records sharing the same password.
     reuse_counts: HashMap<String, usize>,
+    /// Active password-checked records unchanged for 365+ days.
+    stale_ids: HashSet<String>,
+    /// Active password-checked records matched by the opt-in HIBP breach check.
+    breached_ids: HashSet<String>,
     active_total: usize,
 }
 
 impl VaultHealth {
-    fn compute(data: &VaultData) -> Self {
+    fn compute(data: &VaultData, breach_counts: &HashMap<String, u64>) -> Self {
         let mut weak_ids = HashSet::new();
+        let mut stale_ids = HashSet::new();
+        let mut breached_ids = HashSet::new();
         let mut groups: HashMap<&str, Vec<&str>> = HashMap::new();
         let mut active_total = 0;
+        let now_ts = chrono::Utc::now().timestamp();
         for e in data.entries.iter().filter(|e| !e.is_deleted()) {
             if !e.item_kind.checks_password_health() {
                 continue;
@@ -98,6 +110,12 @@ impl VaultHealth {
             ) {
                 weak_ids.insert(e.id.clone());
             }
+            if e.is_password_stale_at(now_ts) {
+                stale_ids.insert(e.id.clone());
+            }
+            if breach_counts.get(&e.id).copied().unwrap_or(0) > 0 {
+                breached_ids.insert(e.id.clone());
+            }
             groups.entry(e.password.as_str()).or_default().push(&e.id);
         }
         let mut reuse_counts = HashMap::new();
@@ -109,6 +127,8 @@ impl VaultHealth {
         Self {
             weak_ids,
             reuse_counts,
+            stale_ids,
+            breached_ids,
             active_total,
         }
     }
@@ -121,6 +141,14 @@ impl VaultHealth {
         self.reuse_counts.get(id).copied().unwrap_or(0)
     }
 
+    pub(super) fn is_stale(&self, id: &str) -> bool {
+        self.stale_ids.contains(id)
+    }
+
+    pub(super) fn is_breached(&self, id: &str) -> bool {
+        self.breached_ids.contains(id)
+    }
+
     pub(super) fn weak_count(&self) -> usize {
         self.weak_ids.len()
     }
@@ -129,7 +157,15 @@ impl VaultHealth {
         self.reuse_counts.len()
     }
 
-    /// Percentage of active records with no weak/reused finding.
+    pub(super) fn stale_count(&self) -> usize {
+        self.stale_ids.len()
+    }
+
+    pub(super) fn breached_count(&self) -> usize {
+        self.breached_ids.len()
+    }
+
+    /// Percentage of active records with no weak/reused/stale/breached finding.
     pub(super) fn score(&self) -> Option<u8> {
         if self.active_total == 0 {
             return None;
@@ -138,6 +174,8 @@ impl VaultHealth {
             .weak_ids
             .iter()
             .chain(self.reuse_counts.keys())
+            .chain(self.stale_ids.iter())
+            .chain(self.breached_ids.iter())
             .collect::<HashSet<_>>()
             .len();
         let healthy = self.active_total.saturating_sub(flagged);
@@ -197,6 +235,17 @@ pub(super) struct PendingExportTask {
 pub(super) struct PendingImportTask {
     mode: ImportMode,
     rx: Receiver<Result<VaultData, VaultError>>,
+}
+
+pub(super) enum BreachWorkerMsg {
+    Progress(usize, usize),
+    Done(Result<HashMap<String, u64>, BreachError>),
+}
+
+pub(super) struct PendingBreachTask {
+    rx: Receiver<BreachWorkerMsg>,
+    pub(super) done_prefixes: usize,
+    pub(super) total_prefixes: usize,
 }
 
 pub(super) struct SplashState {
@@ -440,6 +489,9 @@ pub struct PasswordManagerApp {
     pub(super) pending_rekey: Option<PendingRekeyTask>,
     pub(super) pending_export: Option<PendingExportTask>,
     pub(super) pending_import: Option<PendingImportTask>,
+    pub(super) pending_breach: Option<PendingBreachTask>,
+    pub(super) breach_counts: HashMap<String, u64>,
+    pub(super) breach_checked_once: bool,
 
     pub(super) filter: CategoryFilter,
     pub(super) kind_filter: Option<ItemKind>,
@@ -525,6 +577,9 @@ impl PasswordManagerApp {
             pending_rekey: None,
             pending_export: None,
             pending_import: None,
+            pending_breach: None,
+            breach_counts: HashMap::new(),
+            breach_checked_once: false,
             filter: CategoryFilter::All,
             kind_filter: None,
             search_query: String::new(),
@@ -1162,8 +1217,9 @@ impl PasswordManagerApp {
                     existing.username = username;
                     if password.is_empty() {
                         existing.password.zeroize();
-                    } else {
-                        existing.update_password(password);
+                        self.breach_counts.remove(&id);
+                    } else if existing.update_password(password) {
+                        self.breach_counts.remove(&id);
                     }
                     existing.url = url;
                     existing.category = category;
@@ -1212,6 +1268,7 @@ impl PasswordManagerApp {
                 .is_some_and(|e| e.restore_password_from_history(index))
         });
         if restored {
+            self.breach_counts.remove(entry_id);
             self.revealed_history_indices.clear();
             self.confirm_clear_history = false;
             if self.persist_session() {
@@ -1319,6 +1376,9 @@ impl PasswordManagerApp {
         self.new_category_name.clear();
         self.auth_error = None;
         self.needs_master_focus = true;
+        self.pending_breach = None;
+        self.breach_counts.clear();
+        self.breach_checked_once = false;
 
         self.session = None;
         self.vault_exists = self.vault_path.exists();
@@ -1510,6 +1570,47 @@ impl PasswordManagerApp {
             }
         }
 
+        if let Some(task) = &mut self.pending_breach {
+            ctx.request_repaint_after(Duration::from_millis(40));
+            let mut finished: Option<Result<HashMap<String, u64>, BreachError>> = None;
+            while let Ok(msg) = task.rx.try_recv() {
+                match msg {
+                    BreachWorkerMsg::Progress(done, total) => {
+                        task.done_prefixes = done;
+                        task.total_prefixes = total;
+                    }
+                    BreachWorkerMsg::Done(res) => {
+                        finished = Some(res);
+                        break;
+                    }
+                }
+            }
+            if let Some(res) = finished {
+                self.pending_breach = None;
+                match res {
+                    Ok(map) => {
+                        let found = map.len();
+                        self.breach_counts = map;
+                        self.breach_checked_once = true;
+                        if found == 0 {
+                            self.show_toast(
+                                "Breach check complete — no compromised passwords found",
+                                ToastKind::Success,
+                            );
+                        } else {
+                            self.show_toast(
+                                format!("Breach check found {found} compromised password(s)"),
+                                ToastKind::Error,
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        self.show_toast(err.to_string(), ToastKind::Error);
+                    }
+                }
+            }
+        }
+
         if let Some(task) = &self.pending_import {
             ctx.request_repaint_after(Duration::from_millis(32));
             if let Ok(result) = task.rx.try_recv() {
@@ -1557,6 +1658,53 @@ impl PasswordManagerApp {
                 }
             }
         }
+    }
+
+    /// Opt-in manual HIBP k-Anonymity breach check (hashes passwords locally on the UI thread
+    /// and sends only 5-char SHA-1 prefixes from a background worker).
+    pub(super) fn start_breach_check(&mut self) {
+        if self.pending_breach.is_some() {
+            return;
+        }
+        let Some(session) = &self.session else {
+            return;
+        };
+        let queries: Vec<PasswordHashQuery> = session
+            .data
+            .entries
+            .iter()
+            .filter(|e| {
+                !e.is_deleted() && e.item_kind.checks_password_health() && !e.password.is_empty()
+            })
+            .map(|e| PasswordHashQuery::from_password(e.id.clone(), &e.password))
+            .collect();
+
+        if queries.is_empty() {
+            self.breach_counts.clear();
+            self.breach_checked_once = true;
+            self.show_toast("No passwords to check", ToastKind::Info);
+            return;
+        }
+
+        let (tx, rx) = mpsc::channel();
+        let tx_done = tx.clone();
+        std::thread::spawn(move || {
+            let mut local_queries = queries;
+            let result = check_hashes_against_hibp(&local_queries, |done, total| {
+                let _ = tx.send(BreachWorkerMsg::Progress(done, total));
+            });
+            for q in &mut local_queries {
+                q.prefix.zeroize();
+                q.suffix.zeroize();
+            }
+            let _ = tx_done.send(BreachWorkerMsg::Done(result));
+        });
+
+        self.pending_breach = Some(PendingBreachTask {
+            rx,
+            done_prefixes: 0,
+            total_prefixes: 0,
+        });
     }
 
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context, filtered_ids: &[String]) {
@@ -1730,6 +1878,8 @@ impl PasswordManagerApp {
                     CategoryFilter::Tag(tag) => !e.is_deleted() && e.has_tag(tag),
                     CategoryFilter::Weak => !e.is_deleted() && self.health.is_weak(&e.id),
                     CategoryFilter::Reused => !e.is_deleted() && self.health.reuse_count(&e.id) > 0,
+                    CategoryFilter::Stale => !e.is_deleted() && self.health.is_stale(&e.id),
+                    CategoryFilter::Breached => !e.is_deleted() && self.health.is_breached(&e.id),
                 };
                 let matches_kind = self.kind_filter.map_or(true, |kind| e.item_kind == kind);
                 matches_scope && matches_kind
@@ -1843,7 +1993,7 @@ impl PasswordManagerApp {
             self.drawer_open = false;
         }
         if let Some(session) = &self.session {
-            self.health = VaultHealth::compute(&session.data);
+            self.health = VaultHealth::compute(&session.data, &self.breach_counts);
         }
 
         let filtered = self.filtered_entries();

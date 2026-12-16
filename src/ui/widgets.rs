@@ -933,12 +933,19 @@ pub fn render_segmented_strength(ui: &mut Ui, password: &str, p: &Palette) {
 
         if !password.is_empty() {
             ui.add_space(6.0);
+            let hover_tip = info.warnings.first().map_or_else(
+                || {
+                    "Pattern-aware strength estimate (dictionary, keyboard, sequences, dates)"
+                        .to_owned()
+                },
+                |w| format!("Warning: {w}"),
+            );
             ui.label(
                 RichText::new(info.label)
                     .font(FontId::new(12.0, semibold_family()))
                     .color(color),
             )
-            .on_hover_text("Estimated entropy, based on length and character variety");
+            .on_hover_text(hover_tip);
             ui.label(
                 RichText::new(format!("{:.0} bits", info.entropy_bits))
                     .size(11.5)
@@ -946,6 +953,14 @@ pub fn render_segmented_strength(ui: &mut Ui, password: &str, p: &Palette) {
             );
         }
     });
+    if let Some(first_warn) = info.warnings.first() {
+        if matches!(
+            info.level,
+            StrengthLevel::VeryWeak | StrengthLevel::Weak | StrengthLevel::Fair
+        ) {
+            ui.label(RichText::new(*first_warn).size(11.5).color(color));
+        }
+    }
 }
 
 pub fn colorized_password_job(password: &str, p: &Palette, size: f32) -> LayoutJob {

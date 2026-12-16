@@ -3,6 +3,7 @@
 //! Exposes the cryptographic engine, vault data models, portable/custom storage layer,
 //! browser launcher, and password generator as a clean, testable library crate.
 
+pub mod breach;
 pub mod browser;
 pub mod crypto;
 pub mod model;
