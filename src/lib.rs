@@ -8,6 +8,7 @@ pub mod crypto;
 pub mod model;
 pub mod password_gen;
 pub mod storage;
+mod wordlist;
 
 /// Developer / copyright attribution constants.
 pub const APP_AUTHOR: &str = "Udavin Wijesundara";

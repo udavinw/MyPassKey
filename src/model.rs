@@ -9,6 +9,7 @@ use crate::browser::BrowserChoice;
 
 pub const DEFAULT_CATEGORIES: &[&str] = &["Personal", "Work", "Social", "Finance"];
 pub const RECYCLE_BIN_RETENTION_DAYS: i64 = 30;
+pub const MAX_PASSWORD_HISTORY: usize = 20;
 const SECONDS_PER_DAY: i64 = 86_400;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +76,19 @@ impl Default for VaultSettings {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PasswordHistoryItem {
+    pub password: String,
+    pub changed_at: String,
+}
+
+impl Zeroize for PasswordHistoryItem {
+    fn zeroize(&mut self) {
+        self.password.zeroize();
+        self.changed_at.zeroize();
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PasswordEntry {
     pub id: String,
@@ -89,6 +103,9 @@ pub struct PasswordEntry {
     pub favorite: bool,
     pub created_at: String,
     pub updated_at: String,
+    /// Previous passwords archived automatically whenever the password changes (newest first).
+    #[serde(default)]
+    pub password_history: Vec<PasswordHistoryItem>,
     /// Unix timestamp (UTC seconds) when moved to Recycle Bin; `None` if active.
     #[serde(default)]
     pub deleted_at: Option<i64>,
@@ -106,6 +123,10 @@ impl Zeroize for PasswordEntry {
         self.favorite = false;
         self.created_at.zeroize();
         self.updated_at.zeroize();
+        for item in &mut self.password_history {
+            item.zeroize();
+        }
+        self.password_history.clear();
         self.deleted_at = None;
     }
 }
@@ -132,12 +153,79 @@ impl PasswordEntry {
             favorite,
             created_at: now.clone(),
             updated_at: now,
+            password_history: Vec::new(),
             deleted_at: None,
         }
     }
 
     pub fn touch(&mut self) {
         self.updated_at = current_timestamp();
+    }
+
+    /// Replaces `self.password` with `new_password`, archiving the previous non-empty password
+    /// with a timestamp (capped at [`MAX_PASSWORD_HISTORY`], newest first).
+    /// Returns `true` if the password actually changed.
+    pub fn update_password(&mut self, new_password: String) -> bool {
+        if self.password == new_password {
+            return false;
+        }
+        let previous = std::mem::replace(&mut self.password, new_password);
+        if !previous.is_empty() {
+            self.password_history.insert(
+                0,
+                PasswordHistoryItem {
+                    password: previous,
+                    changed_at: current_timestamp(),
+                },
+            );
+            while self.password_history.len() > MAX_PASSWORD_HISTORY {
+                if let Some(mut evicted) = self.password_history.pop() {
+                    evicted.zeroize();
+                }
+            }
+        }
+        true
+    }
+
+    /// Restores the archived password at `index` as the active password, archiving the
+    /// current password first so restoring is always non-destructive.
+    pub fn restore_password_from_history(&mut self, index: usize) -> bool {
+        if index >= self.password_history.len() {
+            return false;
+        }
+        let mut item = self.password_history.remove(index);
+        let restored = std::mem::take(&mut item.password);
+        item.zeroize();
+        if self.update_password(restored) {
+            self.touch();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Removes and zeroizes a single archived password entry by index.
+    pub fn remove_password_history_at(&mut self, index: usize) -> bool {
+        if index >= self.password_history.len() {
+            return false;
+        }
+        let mut removed = self.password_history.remove(index);
+        removed.zeroize();
+        self.touch();
+        true
+    }
+
+    /// Clears and zeroizes all archived passwords for this entry.
+    pub fn clear_password_history(&mut self) -> usize {
+        let count = self.password_history.len();
+        for item in &mut self.password_history {
+            item.zeroize();
+        }
+        self.password_history.clear();
+        if count > 0 {
+            self.touch();
+        }
+        count
     }
 
     pub const fn is_deleted(&self) -> bool {
@@ -422,5 +510,54 @@ mod tests {
 
         assert!(vault.restore_from_trash(&fresh_id));
         assert!(!vault.entries[0].is_deleted());
+    }
+
+    #[test]
+    fn password_history_archives_caps_restores_and_clears() {
+        let mut entry = PasswordEntry::new(
+            "GitHub".into(),
+            "dev@example.com".into(),
+            "PassV1!".into(),
+            "https://github.com".into(),
+            "Work".into(),
+            String::new(),
+            false,
+        );
+
+        // Unchanged password does not create a history item
+        assert!(!entry.update_password("PassV1!".into()));
+        assert!(entry.password_history.is_empty());
+
+        // Changing password archives previous password newest-first with a timestamp
+        assert!(entry.update_password("PassV2!".into()));
+        assert!(entry.update_password("PassV3!".into()));
+        assert_eq!(entry.password, "PassV3!");
+        assert_eq!(entry.password_history.len(), 2);
+        assert_eq!(entry.password_history[0].password, "PassV2!");
+        assert_eq!(entry.password_history[1].password, "PassV1!");
+        assert!(!entry.password_history[0].changed_at.is_empty());
+
+        // Restoring an old password is non-destructive (archives current password at index 0)
+        assert!(entry.restore_password_from_history(1));
+        assert_eq!(entry.password, "PassV1!");
+        assert_eq!(entry.password_history.len(), 2);
+        assert_eq!(entry.password_history[0].password, "PassV3!");
+        assert_eq!(entry.password_history[1].password, "PassV2!");
+
+        // Removing a single item works cleanly
+        assert!(entry.remove_password_history_at(1));
+        assert_eq!(entry.password_history.len(), 1);
+        assert_eq!(entry.password_history[0].password, "PassV3!");
+
+        // Capping at MAX_PASSWORD_HISTORY evicts the oldest entries
+        for i in 0..(MAX_PASSWORD_HISTORY + 5) {
+            assert!(entry.update_password(format!("Rotated#{i}")));
+        }
+        assert_eq!(entry.password_history.len(), MAX_PASSWORD_HISTORY);
+
+        // Clearing removes all history items
+        let cleared = entry.clear_password_history();
+        assert_eq!(cleared, MAX_PASSWORD_HISTORY);
+        assert!(entry.password_history.is_empty());
     }
 }

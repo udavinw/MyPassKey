@@ -6,7 +6,10 @@ use egui::{
     Margin, Painter, Rect, Response, RichText, ScrollArea, Sense, Shape, Stroke, TextEdit,
     TextFormat, Ui, Vec2,
 };
-use mypasskey::password_gen::{evaluate_strength, GeneratorOptions, StrengthLevel};
+use mypasskey::password_gen::{
+    evaluate_strength, passphrase_entropy_bits, GeneratorMode, GeneratorOptions, PassphraseCase,
+    PassphraseSeparator, StrengthLevel, MAX_PASSPHRASE_WORDS, MIN_PASSPHRASE_WORDS,
+};
 
 use crate::icons::{icon_button, paint_icon, Icon};
 use crate::theme::{
@@ -963,55 +966,180 @@ pub fn colorized_password_job(password: &str, p: &Palette, size: f32) -> LayoutJ
 
 pub fn render_generator_controls(ui: &mut Ui, opts: &mut GeneratorOptions, p: &Palette) -> bool {
     let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new("Length")
-                .font(FontId::new(13.0, semibold_family()))
-                .color(p.text_secondary),
+    let avail_w = ui.available_width();
+
+    // ---- Mode toggle: Random vs. Diceware Passphrase -----------------------
+    ui.push_id("gen_mode_seg", |ui| {
+        changed |= segmented(
+            ui,
+            p,
+            &mut opts.mode,
+            &[
+                (GeneratorMode::Random, "Random password"),
+                (GeneratorMode::Passphrase, "Passphrase (Diceware)"),
+            ],
+            avail_w,
         );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            pill(ui, &opts.length.to_string(), p.accent_text, p.accent_soft);
-        });
     });
-    ui.add_space(2.0);
-    ui.spacing_mut().slider_width = ui.available_width() - 8.0;
-    if ui
-        .add(egui::Slider::new(&mut opts.length, 8..=64).show_value(false))
-        .changed()
-    {
-        changed = true;
-    }
-    ui.add_space(10.0);
+    ui.add_space(12.0);
 
-    let gap = 8.0;
-    let chip_w = ((ui.available_width() - gap) / 2.0).floor();
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = gap;
-        changed |= toggle_chip(ui, p, &mut opts.lowercase, "a – z", chip_w);
-        changed |= toggle_chip(ui, p, &mut opts.uppercase, "A – Z", chip_w);
-    });
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = gap;
-        changed |= toggle_chip(ui, p, &mut opts.digits, "0 – 9", chip_w);
-        changed |= toggle_chip(ui, p, &mut opts.symbols, "! @ # $", chip_w);
-    });
-    ui.add_space(10.0);
+    match opts.mode {
+        GeneratorMode::Random => {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Length")
+                        .font(FontId::new(13.0, semibold_family()))
+                        .color(p.text_secondary),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    pill(ui, &opts.length.to_string(), p.accent_text, p.accent_soft);
+                });
+            });
+            ui.add_space(2.0);
+            ui.spacing_mut().slider_width = ui.available_width() - 8.0;
+            if ui
+                .add(egui::Slider::new(&mut opts.length, 8..=64).show_value(false))
+                .changed()
+            {
+                changed = true;
+            }
+            ui.add_space(10.0);
 
-    if ui
-        .checkbox(
-            &mut opts.exclude_ambiguous,
-            RichText::new("Avoid look-alike characters (0 O 1 l I)")
-                .size(12.5)
-                .color(p.text_secondary),
-        )
-        .changed()
-    {
-        changed = true;
-    }
+            let gap = 8.0;
+            let chip_w = ((ui.available_width() - gap) / 2.0).floor();
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                changed |= toggle_chip(ui, p, &mut opts.lowercase, "a – z", chip_w);
+                changed |= toggle_chip(ui, p, &mut opts.uppercase, "A – Z", chip_w);
+            });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                changed |= toggle_chip(ui, p, &mut opts.digits, "0 – 9", chip_w);
+                changed |= toggle_chip(ui, p, &mut opts.symbols, "! @ # $", chip_w);
+            });
+            ui.add_space(10.0);
 
-    if !opts.lowercase && !opts.uppercase && !opts.digits && !opts.symbols {
-        opts.lowercase = true;
-        changed = true;
+            if ui
+                .checkbox(
+                    &mut opts.exclude_ambiguous,
+                    RichText::new("Avoid look-alike characters (0 O 1 l I)")
+                        .size(12.5)
+                        .color(p.text_secondary),
+                )
+                .changed()
+            {
+                changed = true;
+            }
+
+            if !opts.lowercase && !opts.uppercase && !opts.digits && !opts.symbols {
+                opts.lowercase = true;
+                changed = true;
+            }
+        }
+        GeneratorMode::Passphrase => {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Words")
+                        .font(FontId::new(13.0, semibold_family()))
+                        .color(p.text_secondary),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let bits = passphrase_entropy_bits(opts);
+                    pill(
+                        ui,
+                        &format!("~{bits:.0} bits"),
+                        p.text_secondary,
+                        p.bg_hover,
+                    )
+                    .on_hover_text("True Diceware cryptographic entropy from the 2,200+ word list");
+                    pill(
+                        ui,
+                        &format!("{} words", opts.word_count),
+                        p.accent_text,
+                        p.accent_soft,
+                    );
+                });
+            });
+            ui.add_space(2.0);
+            ui.spacing_mut().slider_width = ui.available_width() - 8.0;
+            if ui
+                .add(
+                    egui::Slider::new(
+                        &mut opts.word_count,
+                        MIN_PASSPHRASE_WORDS..=MAX_PASSPHRASE_WORDS,
+                    )
+                    .show_value(false),
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            ui.add_space(10.0);
+
+            form_label(ui, "Separator", p);
+            let sep_w = ui.available_width();
+            ui.push_id("gen_sep_seg", |ui| {
+                changed |= segmented(
+                    ui,
+                    p,
+                    &mut opts.separator,
+                    &[
+                        (
+                            PassphraseSeparator::Hyphen,
+                            PassphraseSeparator::Hyphen.short_label(),
+                        ),
+                        (
+                            PassphraseSeparator::Space,
+                            PassphraseSeparator::Space.short_label(),
+                        ),
+                        (
+                            PassphraseSeparator::Period,
+                            PassphraseSeparator::Period.short_label(),
+                        ),
+                        (
+                            PassphraseSeparator::Underscore,
+                            PassphraseSeparator::Underscore.short_label(),
+                        ),
+                        (
+                            PassphraseSeparator::None,
+                            PassphraseSeparator::None.short_label(),
+                        ),
+                    ],
+                    sep_w,
+                );
+            });
+            ui.add_space(10.0);
+
+            form_label(ui, "Capitalization", p);
+            let case_w = ui.available_width();
+            ui.push_id("gen_case_seg", |ui| {
+                changed |= segmented(
+                    ui,
+                    p,
+                    &mut opts.capitalization,
+                    &[
+                        (PassphraseCase::Lowercase, PassphraseCase::Lowercase.label()),
+                        (PassphraseCase::TitleCase, PassphraseCase::TitleCase.label()),
+                        (PassphraseCase::Uppercase, PassphraseCase::Uppercase.label()),
+                    ],
+                    case_w,
+                );
+            });
+            ui.add_space(10.0);
+
+            if ui
+                .checkbox(
+                    &mut opts.include_number,
+                    RichText::new("Include numeric suffix (e.g. 42)")
+                        .size(12.5)
+                        .color(p.text_secondary),
+                )
+                .changed()
+            {
+                changed = true;
+            }
+        }
     }
 
     changed

@@ -368,6 +368,9 @@ pub struct PasswordManagerApp {
     pub(super) selected_entry_id: Option<String>,
     pub(super) scroll_selected_into_view: bool,
     pub(super) reveal_preview_password: bool,
+    pub(super) history_expanded: bool,
+    pub(super) revealed_history_indices: HashSet<usize>,
+    pub(super) confirm_clear_history: bool,
     pub(super) pending_delete: Option<PendingDeleteConfirm>,
     pub(super) confirm_empty_bin: bool,
 
@@ -445,6 +448,9 @@ impl PasswordManagerApp {
             selected_entry_id: None,
             scroll_selected_into_view: false,
             reveal_preview_password: false,
+            history_expanded: false,
+            revealed_history_indices: HashSet::new(),
+            confirm_clear_history: false,
             pending_delete: None,
             confirm_empty_bin: false,
             adding_category: false,
@@ -843,11 +849,18 @@ impl PasswordManagerApp {
         self.drawer_open = false;
     }
 
+    pub(super) fn reset_detail_view_state(&mut self) {
+        self.reveal_preview_password = false;
+        self.history_expanded = false;
+        self.revealed_history_indices.clear();
+        self.confirm_clear_history = false;
+    }
+
     /// Opens a record in the centered View Details popup modal.
     pub(super) fn open_view_entry(&mut self, id: String) {
         self.close_editor();
         if self.selected_entry_id.as_deref() != Some(id.as_str()) {
-            self.reveal_preview_password = false;
+            self.reset_detail_view_state();
         }
         self.selected_entry_id = Some(id.clone());
         self.viewing_entry_id = Some(id);
@@ -965,7 +978,7 @@ impl PasswordManagerApp {
                 if let Some(existing) = session.data.entries.iter_mut().find(|e| e.id == id) {
                     existing.title = title;
                     existing.username = username;
-                    existing.password = password;
+                    existing.update_password(password);
                     existing.url = url;
                     existing.category = category;
                     existing.notes = notes;
@@ -986,10 +999,65 @@ impl PasswordManagerApp {
 
         self.close_editor();
         self.selected_entry_id = Some(saved_id);
-        self.reveal_preview_password = false;
+        self.reset_detail_view_state();
 
         if self.persist_session() {
             self.show_toast("Saved", ToastKind::Success);
+        }
+    }
+
+    pub(super) fn restore_password_from_history(&mut self, entry_id: &str, index: usize) {
+        let restored = self.session.as_mut().is_some_and(|s| {
+            s.data
+                .entries
+                .iter_mut()
+                .find(|e| e.id == entry_id && !e.is_deleted())
+                .is_some_and(|e| e.restore_password_from_history(index))
+        });
+        if restored {
+            self.revealed_history_indices.clear();
+            self.confirm_clear_history = false;
+            if self.persist_session() {
+                self.show_toast("Password restored from history", ToastKind::Success);
+            }
+        }
+    }
+
+    pub(super) fn remove_password_history_at(&mut self, entry_id: &str, index: usize) {
+        let removed = self.session.as_mut().is_some_and(|s| {
+            s.data
+                .entries
+                .iter_mut()
+                .find(|e| e.id == entry_id && !e.is_deleted())
+                .is_some_and(|e| e.remove_password_history_at(index))
+        });
+        if removed {
+            self.revealed_history_indices.clear();
+            self.confirm_clear_history = false;
+            if self.persist_session() {
+                self.show_toast("Removed from password history", ToastKind::Info);
+            }
+        }
+    }
+
+    pub(super) fn clear_password_history(&mut self, entry_id: &str) {
+        let removed = self.session.as_mut().map_or(0, |s| {
+            s.data
+                .entries
+                .iter_mut()
+                .find(|e| e.id == entry_id && !e.is_deleted())
+                .map_or(0, PasswordEntry::clear_password_history)
+        });
+        self.confirm_clear_history = false;
+        self.revealed_history_indices.clear();
+        if removed > 0 {
+            self.history_expanded = false;
+            if self.persist_session() {
+                self.show_toast(
+                    format!("Cleared {removed} historical password(s)"),
+                    ToastKind::Info,
+                );
+            }
         }
     }
 
@@ -1043,7 +1111,7 @@ impl PasswordManagerApp {
         self.search_highlight_idx = 0;
         self.search_bar_rect = None;
         self.selected_entry_id = None;
-        self.reveal_preview_password = false;
+        self.reset_detail_view_state();
         self.pending_delete = None;
         self.confirm_empty_bin = false;
         self.show_settings_modal = false;
@@ -1352,7 +1420,7 @@ impl PasswordManagerApp {
                 self.close_import_modal();
             } else if self.viewing_entry_id.is_some() {
                 self.viewing_entry_id = None;
-                self.reveal_preview_password = false;
+                self.reset_detail_view_state();
             } else if self.show_generator_modal {
                 self.show_generator_modal = false;
             } else if self.show_settings_modal {
@@ -1391,7 +1459,7 @@ impl PasswordManagerApp {
             };
             if let Some(target_id) = filtered_ids.get(next_idx) {
                 if self.selected_entry_id.as_deref() != Some(target_id.as_str()) {
-                    self.reveal_preview_password = false;
+                    self.reset_detail_view_state();
                 }
                 self.selected_entry_id = Some(target_id.clone());
                 self.scroll_selected_into_view = true;
@@ -1561,7 +1629,7 @@ impl PasswordManagerApp {
                 .any(|e| self.selected_entry_id.as_deref() == Some(e.id.as_str()))
         {
             self.selected_entry_id = None;
-            self.reveal_preview_password = false;
+            self.reset_detail_view_state();
         }
         let filtered_ids: Vec<String> = filtered.iter().map(|e| e.id.clone()).collect();
         self.handle_global_shortcuts(ctx, &filtered_ids);
@@ -1612,7 +1680,7 @@ impl PasswordManagerApp {
                         && self.pending_delete.is_none()
                     {
                         self.viewing_entry_id = None;
-                        self.reveal_preview_password = false;
+                        self.reset_detail_view_state();
                         self.show_generator_modal = false;
                         if self.pending_rekey.is_none() {
                             self.show_settings_modal = false;

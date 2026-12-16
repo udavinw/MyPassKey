@@ -9,7 +9,7 @@ use egui::{
 };
 use mypasskey::browser::BrowserChoice;
 use mypasskey::model::ThemeMode;
-use mypasskey::password_gen::generate_password;
+use mypasskey::password_gen::{generate_password, GeneratorMode};
 use mypasskey::storage::ImportMode;
 use mypasskey::{APP_COPYRIGHT_NOTICE, APP_WEBSITE_DISPLAY, APP_WEBSITE_URL};
 
@@ -49,7 +49,7 @@ impl PasswordManagerApp {
         }
         if closed {
             self.viewing_entry_id = None;
-            self.reveal_preview_password = false;
+            self.reset_detail_view_state();
         }
     }
 
@@ -235,8 +235,8 @@ impl PasswordManagerApp {
         let mut copy_pwd: Option<String> = None;
         let copied = self.is_recently_copied("gen_modal");
 
-        let spec = ModalSpec::new("generator_modal", "Password generator", Icon::Key, 460.0)
-            .subtitle("Cryptographically secure random passwords");
+        let spec = ModalSpec::new("generator_modal", "Password generator", Icon::Key, 480.0)
+            .subtitle("Cryptographically secure random passwords and Diceware passphrases");
         let preview = &mut self.generated_preview;
         let opts = &mut self.generator_opts;
         let (closed, _) = show_modal(ctx, p, &spec, |ui| {
@@ -291,7 +291,14 @@ impl PasswordManagerApp {
                 *preview = generate_password(opts);
             }
             modal_footer(ui, |ui| {
-                if Btn::primary(if copied { "Copied" } else { "Copy password" })
+                let copy_label = if copied {
+                    "Copied"
+                } else if opts.mode == GeneratorMode::Passphrase {
+                    "Copy passphrase"
+                } else {
+                    "Copy password"
+                };
+                if Btn::primary(copy_label)
                     .icon(if copied { Icon::Check } else { Icon::Copy })
                     .show(ui, p)
                     .clicked()
@@ -312,7 +319,12 @@ impl PasswordManagerApp {
             self.show_generator_modal = false;
         }
         if let Some(pwd) = copy_pwd {
-            self.copy_to_clipboard(&pwd, "Password", true, Some("gen_modal".to_owned()));
+            let label = if self.generator_opts.mode == GeneratorMode::Passphrase {
+                "Passphrase"
+            } else {
+                "Password"
+            };
+            self.copy_to_clipboard(&pwd, label, true, Some("gen_modal".to_owned()));
         }
     }
 

@@ -763,7 +763,7 @@ impl PasswordManagerApp {
         if let Some(id) = acts.select {
             if self.selected_entry_id.as_deref() != Some(id.as_str()) {
                 self.selected_entry_id = Some(id);
-                self.reveal_preview_password = false;
+                self.reset_detail_view_state();
             }
         }
         if let Some((text, label, is_secret, key)) = acts.copy {

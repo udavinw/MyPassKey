@@ -20,15 +20,16 @@ fn full_vault_export_import_rekey_and_recycle_bin_lifecycle() {
     // 1. Create vault at custom nested directory and store entries
     let mut session = create_new_vault(&vault_path, "ProdMaster#2026").unwrap();
     session.data.add_category("Cloud").unwrap();
-    let entry = PasswordEntry::new(
+    let mut entry = PasswordEntry::new(
         "AWS Console".into(),
         "admin@company.io".into(),
-        "S3cur3!Vault#Pass".into(),
+        "OldRoot#Pass2025".into(),
         "https://console.aws.amazon.com".into(),
         "Cloud".into(),
         "Production root account".into(),
         true,
     );
+    assert!(entry.update_password("S3cur3!Vault#Pass".into()));
     let entry_id = entry.id.clone();
     session.data.entries.push(entry);
     save_session(&vault_path, &session).unwrap();
@@ -44,6 +45,7 @@ fn full_vault_export_import_rekey_and_recycle_bin_lifecycle() {
     assert_eq!(&raw_export[0..8], BACKUP_MAGIC);
     assert!(!String::from_utf8_lossy(&raw_export).contains("AWS Console"));
     assert!(!String::from_utf8_lossy(&raw_export).contains("S3cur3!Vault#Pass"));
+    assert!(!String::from_utf8_lossy(&raw_export).contains("OldRoot#Pass2025"));
 
     // 3. Restoring without or with wrong admin password is rejected
     assert!(read_encrypted_import(&export_path, "").is_err());
@@ -82,6 +84,34 @@ fn full_vault_export_import_rekey_and_recycle_bin_lifecycle() {
     assert!(unlock_vault(&vault_path, "ProdMaster#2026").is_err());
     let reopened = unlock_vault(&vault_path, "RotatedMaster#2027").unwrap();
     assert_eq!(reopened.data.entries[0].password, "S3cur3!Vault#Pass");
+    assert_eq!(reopened.data.entries[0].password_history.len(), 1);
+    assert_eq!(
+        reopened.data.entries[0].password_history[0].password,
+        "OldRoot#Pass2025"
+    );
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn legacy_vault_json_without_password_history_deserializes_cleanly() {
+    let legacy_json = r#"{
+        "version": 1,
+        "categories": ["Personal"],
+        "entries": [{
+            "id": "legacy-1",
+            "title": "Old Entry",
+            "username": "user",
+            "password": "secret",
+            "url": "https://example.com",
+            "category": "Personal",
+            "notes": "",
+            "favorite": false,
+            "created_at": "2026-01-01 00:00",
+            "updated_at": "2026-01-01 00:00"
+        }]
+    }"#;
+    let vault: VaultData = serde_json::from_str(legacy_json).unwrap();
+    assert_eq!(vault.entries.len(), 1);
+    assert!(vault.entries[0].password_history.is_empty());
 }

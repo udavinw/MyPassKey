@@ -19,6 +19,12 @@ pub(super) enum DetailAction {
     Copy(String, &'static str, bool, String),
     OpenUrl(String),
     ToggleReveal,
+    ToggleHistoryExpanded,
+    ToggleRevealHistory(usize),
+    RestoreHistory(usize),
+    RemoveHistory(usize),
+    ToggleConfirmClearHistory(bool),
+    ClearHistory,
     ToggleFav,
     Edit,
     Trash,
@@ -388,6 +394,231 @@ impl PasswordManagerApp {
             });
         }
 
+        // ---- Password History (collapsible) -------------------------------
+        if !entry.password_history.is_empty() {
+            ui.add_space(14.0);
+            card(p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let hist_count = entry.password_history.len();
+
+                let header_w = ui.available_width();
+                let (hdr_rect, hdr_resp) =
+                    ui.allocate_exact_size(Vec2::new(header_w, 28.0), Sense::click());
+                if hdr_resp.hovered() {
+                    ui.painter().rect_filled(
+                        hdr_rect.expand2(Vec2::new(6.0, 2.0)),
+                        CornerRadius::same(RADIUS_MD),
+                        mul_alpha(p.bg_hover, 0.55),
+                    );
+                }
+                if hdr_resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(if self.history_expanded {
+                        "Hide previous passwords"
+                    } else {
+                        "Show previous passwords"
+                    })
+                    .clicked()
+                {
+                    actions.push(DetailAction::ToggleHistoryExpanded);
+                }
+
+                let mut hdr_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(hdr_rect)
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                hdr_ui.spacing_mut().item_spacing.x = 7.0;
+                let (ir, _) = hdr_ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                paint_icon(hdr_ui.painter(), ir, Icon::Clock, p.text_muted);
+                eyebrow(&mut hdr_ui, "Password history", p);
+                pill(
+                    &mut hdr_ui,
+                    &hist_count.to_string(),
+                    p.text_secondary,
+                    p.bg_hover,
+                );
+                hdr_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let toggle_lbl = if self.history_expanded {
+                        "Hide  ▴"
+                    } else {
+                        "Show  ▾"
+                    };
+                    ui.label(
+                        RichText::new(toggle_lbl)
+                            .font(FontId::new(11.5, semibold_family()))
+                            .color(p.accent_text),
+                    );
+                });
+
+                if self.history_expanded {
+                    ui.add_space(8.0);
+                    row_divider(ui, p);
+                    ui.add_space(6.0);
+
+                    for (idx, item) in entry.password_history.iter().enumerate() {
+                        if idx > 0 {
+                            row_divider(ui, p);
+                        }
+                        let is_revealed = self.revealed_history_indices.contains(&idx);
+                        let copy_key = format!("view_hist_{}_{idx}", entry.id);
+                        let actions_w = if is_trashed { 64.0 } else { 124.0 };
+                        ui.add_space(5.0);
+                        ui.horizontal(|ui| {
+                            let hit_w = (ui.available_width() - actions_w).max(100.0);
+                            let bg_idx = ui.painter().add(egui::Shape::Noop);
+                            let inner = ui.allocate_ui_with_layout(
+                                Vec2::new(hit_w, 38.0),
+                                Layout::top_down(Align::LEFT),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    if is_revealed {
+                                        ui.add(
+                                            egui::Label::new(colorized_password_job(
+                                                &item.password,
+                                                p,
+                                                13.5,
+                                            ))
+                                            .truncate()
+                                            .selectable(false),
+                                        );
+                                    } else {
+                                        let dots =
+                                            "•".repeat(item.password.chars().count().clamp(8, 18));
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(dots)
+                                                    .size(14.5)
+                                                    .extra_letter_spacing(1.2)
+                                                    .color(p.text_primary),
+                                            )
+                                            .selectable(false),
+                                        );
+                                    }
+                                    ui.label(
+                                        RichText::new(format!("Replaced {}", item.changed_at))
+                                            .size(11.0)
+                                            .color(p.text_muted),
+                                    );
+                                },
+                            );
+
+                            let hit_rect = inner.response.rect.expand2(Vec2::new(4.0, 2.0));
+                            let row_resp = ui
+                                .interact(
+                                    hit_rect,
+                                    ui.id().with("hist_row").with(&entry.id).with(idx),
+                                    Sense::click(),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Double-click to copy previous password");
+                            if row_resp.hovered() {
+                                ui.painter().set(
+                                    bg_idx,
+                                    egui::Shape::rect_filled(
+                                        hit_rect,
+                                        CornerRadius::same(RADIUS_MD),
+                                        mul_alpha(p.bg_hover, 0.55),
+                                    ),
+                                );
+                            }
+                            if row_resp.double_clicked() {
+                                actions.push(DetailAction::Copy(
+                                    item.password.clone(),
+                                    "Previous password",
+                                    true,
+                                    copy_key.clone(),
+                                ));
+                            }
+
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                if !is_trashed {
+                                    if icon_button(
+                                        ui,
+                                        Icon::Trash,
+                                        "Delete from history",
+                                        28.0,
+                                        p.text_muted,
+                                        p.danger_soft,
+                                    )
+                                    .clicked()
+                                    {
+                                        actions.push(DetailAction::RemoveHistory(idx));
+                                    }
+                                    if icon_button(
+                                        ui,
+                                        Icon::Restore,
+                                        "Restore as current password",
+                                        28.0,
+                                        p.accent_text,
+                                        p.accent_soft,
+                                    )
+                                    .clicked()
+                                    {
+                                        actions.push(DetailAction::RestoreHistory(idx));
+                                    }
+                                }
+                                if copy_icon_button(
+                                    ui,
+                                    p,
+                                    self.is_recently_copied(&copy_key),
+                                    "Copy previous password",
+                                )
+                                .clicked()
+                                {
+                                    actions.push(DetailAction::Copy(
+                                        item.password.clone(),
+                                        "Previous password",
+                                        true,
+                                        copy_key,
+                                    ));
+                                }
+                                let (eye, tip) = if is_revealed {
+                                    (Icon::EyeOff, "Hide password")
+                                } else {
+                                    (Icon::Eye, "Reveal password")
+                                };
+                                if icon_button(ui, eye, tip, 28.0, p.text_secondary, p.bg_hover)
+                                    .clicked()
+                                {
+                                    actions.push(DetailAction::ToggleRevealHistory(idx));
+                                }
+                            });
+                        });
+                        ui.add_space(5.0);
+                    }
+
+                    if !is_trashed && hist_count > 1 {
+                        ui.add_space(4.0);
+                        row_divider(ui, p);
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                if self.confirm_clear_history {
+                                    if Btn::danger("Clear all").small().show(ui, p).clicked() {
+                                        actions.push(DetailAction::ClearHistory);
+                                    }
+                                    if Btn::ghost("Cancel").small().show(ui, p).clicked() {
+                                        actions
+                                            .push(DetailAction::ToggleConfirmClearHistory(false));
+                                    }
+                                } else if Btn::ghost("Clear history")
+                                    .icon(Icon::Trash)
+                                    .small()
+                                    .show(ui, p)
+                                    .clicked()
+                                {
+                                    actions.push(DetailAction::ToggleConfirmClearHistory(true));
+                                }
+                            });
+                        });
+                    }
+                }
+            });
+        }
+
         // ---- Metadata -----------------------------------------------------
         ui.add_space(14.0);
         ui.horizontal(|ui| {
@@ -480,6 +711,36 @@ impl PasswordManagerApp {
                 DetailAction::ToggleReveal => {
                     self.reveal_preview_password = !self.reveal_preview_password;
                 }
+                DetailAction::ToggleHistoryExpanded => {
+                    self.history_expanded = !self.history_expanded;
+                    if !self.history_expanded {
+                        self.revealed_history_indices.clear();
+                        self.confirm_clear_history = false;
+                    }
+                }
+                DetailAction::ToggleRevealHistory(idx) => {
+                    if !self.revealed_history_indices.remove(&idx) {
+                        self.revealed_history_indices.insert(idx);
+                    }
+                }
+                DetailAction::RestoreHistory(idx) => {
+                    if !entry.is_deleted() {
+                        self.restore_password_from_history(&entry.id, idx);
+                    }
+                }
+                DetailAction::RemoveHistory(idx) => {
+                    if !entry.is_deleted() {
+                        self.remove_password_history_at(&entry.id, idx);
+                    }
+                }
+                DetailAction::ToggleConfirmClearHistory(val) => {
+                    self.confirm_clear_history = val;
+                }
+                DetailAction::ClearHistory => {
+                    if !entry.is_deleted() {
+                        self.clear_password_history(&entry.id);
+                    }
+                }
                 DetailAction::ToggleFav => {
                     if !entry.is_deleted() {
                         self.toggle_favorite(&entry.id);
@@ -491,7 +752,7 @@ impl PasswordManagerApp {
                 DetailAction::DeleteForever => self.request_delete_record_forever(&entry.id),
                 DetailAction::Close => {
                     self.viewing_entry_id = None;
-                    self.reveal_preview_password = false;
+                    self.reset_detail_view_state();
                 }
             }
         }
