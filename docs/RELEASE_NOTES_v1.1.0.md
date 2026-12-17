@@ -8,9 +8,9 @@
 A major release of **MyPassKey**, the fast, local-first encrypted desktop password manager written in pure Rust — 100% backward-compatible with `v1.0.0` `.mpk` vaults and `.mpkbackup` archives.
 
 ## Downloads
-- **Windows Setup Installer (Recommended)**: `MyPassKey-Setup-1.1.0-x64.exe` (`4.19 MB`)
+- **Windows Setup Installer (Recommended)**: `MyPassKey-Setup-1.1.0-x64.exe` (`4.20 MB`)
   - Guided setup wizard with Start Menu & Desktop shortcuts, clean uninstaller, plus `mypasskey-native-host.exe` and the bundled `browser-extension/` folder.
-- **Portable Edition (No Install)**: `MyPassKey-v1.1.0-windows-x64.zip` (`2.92 MB`)
+- **Portable Edition (No Install)**: `MyPassKey-v1.1.0-windows-x64.zip` (`3.00 MB`)
   - Extract anywhere and run `MyPassKey.exe` (includes `mypasskey-native-host.exe` and `browser-extension/`).
 
 ## Highlights
@@ -25,10 +25,10 @@ A major release of **MyPassKey**, the fast, local-first encrypted desktop passwo
 
 ## SHA-256 Checksums
 ```text
-4863e3b6554538d277be66de6241bb6fe39981dbc06fa572532f1b018a01c1c6  MyPassKey-Setup-1.1.0-x64.exe
-d4454e4ffb559947dc03c2c0f67ff25ce5af180bed29230dacf25506bbbf8e1f  MyPassKey-v1.1.0-windows-x64.zip
-2140124d883db7406b680b96ff04867a34988f4885098adbef430ac4615617f4  MyPassKey-v1.1.0-windows-x64/MyPassKey.exe
-2f6e98e3a5e551d729d4dda0816dfb75eb0c7f02bddbccf40fc7241449e81605  MyPassKey-v1.1.0-windows-x64/mypasskey-native-host.exe
+960c0fa8d2ed34da1446b066365c751a0dbcda6a000e3fb825c5ee46120fd351  MyPassKey-Setup-1.1.0-x64.exe
+3efaa9391b7101a727b160244da25e3e1233fd9c0813b22a3ff6ddab1b3cf9bd  MyPassKey-v1.1.0-windows-x64.zip
+79449ebff04bca9e2b9ff177b94bb3ca015709c5c5376a6203f9603456153445  MyPassKey-v1.1.0-windows-x64/MyPassKey.exe
+5ab8c078f6fe24a9850a2d37c028a342473fa97229a6c441922b3c557dc97908  MyPassKey-v1.1.0-windows-x64/mypasskey-native-host.exe
 ```
 
 Verify in PowerShell:

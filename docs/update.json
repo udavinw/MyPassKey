@@ -1,21 +1,21 @@
 {
-    "schema_version":  1,
-    "latest_version":  "1.1.0",
-    "latest_build":  2,
-    "min_required_version":  "1.1.0",
-    "min_required_build":  2,
-    "required_reason":  "MyPassKey v1.1.0 (Build 2) introduces critical OS session lock, screen-capture protection, memory hygiene, and security upgrades. Please update to continue using MyPassKey.",
-    "release_date":  "2026-12-17",
-    "release_notes_url":  "https://github.com/udavinw/MyPassKey/releases/tag/v1.1.0",
-    "download_url":  "https://github.com/udavinw/MyPassKey/releases/download/v1.1.0/MyPassKey-Setup-1.1.0-x64.exe",
-    "portable_url":  "https://github.com/udavinw/MyPassKey/releases/download/v1.1.0/MyPassKey-v1.1.0-windows-x64.zip",
-    "installer_sha256":  "4863e3b6554538d277be66de6241bb6fe39981dbc06fa572532f1b018a01c1c6",
-    "highlights":  [
-                       "Windows Hello Quick Unlock, OS Session Lock (Win+L / Sleep / Minimize) \u0026 Screen-Capture Protection",
-                       "System Tray Minimize \u0026 Global Quick-Search Hotkey (Ctrl+Shift+Space)",
-                       "Browser Extension (Chrome, Edge \u0026 Firefox) via Native Messaging with Autofill \u0026 Save Prompts",
-                       "Password History, Diceware Passphrases, Multi-Type Items (Notes, Cards, Wi-Fi, API/SSH), Tags \u0026 Custom Fields",
-                       "Smarter zxcvbn-Style Strength Analysis, Stale Alerts, Opt-In HIBP Breach Check, Bulk Actions \u0026 Duplicate Detection",
-                       "Automatic Update Checker with Mandatory Security Build Gate"
-                   ]
+  "schema_version": 1,
+  "latest_version": "1.1.0",
+  "latest_build": 2,
+  "min_required_version": "1.1.0",
+  "min_required_build": 2,
+  "required_reason": "MyPassKey v1.1.0 (Build 2) introduces critical OS session lock, screen-capture protection, memory hygiene, and security upgrades. Please update to continue using MyPassKey.",
+  "release_date": "2026-12-17",
+  "release_notes_url": "https://github.com/udavinw/MyPassKey/releases/tag/v1.1.0",
+  "download_url": "https://github.com/udavinw/MyPassKey/releases/download/v1.1.0/MyPassKey-Setup-1.1.0-x64.exe",
+  "portable_url": "https://github.com/udavinw/MyPassKey/releases/download/v1.1.0/MyPassKey-v1.1.0-windows-x64.zip",
+  "installer_sha256": "960c0fa8d2ed34da1446b066365c751a0dbcda6a000e3fb825c5ee46120fd351",
+  "highlights": [
+    "Windows Hello Quick Unlock, OS Session Lock (Win+L / Sleep / Minimize) & Screen-Capture Protection",
+    "System Tray Minimize & Global Quick-Search Hotkey (Ctrl+Shift+Space)",
+    "Browser Extension (Chrome, Edge & Firefox) via Native Messaging with Autofill & Save Prompts",
+    "Password History, Diceware Passphrases, Multi-Type Items (Notes, Cards, Wi-Fi, API/SSH), Tags & Custom Fields",
+    "Smarter zxcvbn-Style Strength Analysis, Stale Alerts, Opt-In HIBP Breach Check, Bulk Actions & Duplicate Detection",
+    "Automatic Update Checker with Mandatory Security Build Gate"
+  ]
 }
