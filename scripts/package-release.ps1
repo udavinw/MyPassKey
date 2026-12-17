@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Packages MyPassKey Windows x64 Portable ZIP, Inno Setup Installer, SHA256SUMS.txt,
     docs/update.json, docs/RELEASE_NOTES_v<Version>.md, and docs/index.html.
