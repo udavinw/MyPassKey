@@ -8,6 +8,7 @@ use std::sync::mpsc::Receiver;
 
 /// Security-relevant OS lifecycle event emitted asynchronously by [`OsSessionMonitor`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub enum OsLockEvent {
     /// Windows desktop/session was locked (`Win+L` or lock screen).
     SessionLocked,
@@ -30,6 +31,7 @@ impl OsLockEvent {
 
 /// Active screen-capture protection state reported by the OS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub enum CaptureProtectionStatus {
     /// Window is completely excluded from screenshots & screen sharing (`WDA_EXCLUDEFROMCAPTURE`).
     ExcludedFromCapture,

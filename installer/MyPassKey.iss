@@ -3,7 +3,7 @@
 
 #define MyAppName "MyPassKey"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.1.0"
+  #define MyAppVersion "1.2.0"
 #endif
 #define MyAppPublisher "Udavin Wijesundara"
 #define MyAppURL "https://udavinwijesundara.com"

@@ -3,10 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>MyPassKey &mdash; Fast, Offline Encrypted Password Manager for Windows</title>
+    <title>MyPassKey &mdash; Fast, Offline Encrypted Password Manager for Windows, macOS &amp; Linux</title>
     <meta
       name="description"
-      content="Download MyPassKey v1.1.0 &mdash; a pure-Rust, local-first Windows desktop password manager secured with app-bound Argon2id, AES-256-GCM, Windows Hello, System Tray Quick-Search, and Browser Extension Native Messaging."
+      content="Download MyPassKey v1.2.0 &mdash; a pure-Rust, local-first desktop password manager for Windows, macOS, and Linux secured with app-bound Argon2id, AES-256-GCM, Windows Hello, System Tray Quick-Search, and Browser Extension Native Messaging."
     />
     <link rel="icon" href="favicon.ico" />
     <link rel="stylesheet" href="styles.css" />
@@ -17,7 +17,7 @@
         <a href="#" class="brand">
           <img src="logo.png" alt="MyPassKey logo" />
           <span>MyPassKey</span>
-          <span class="version-pill">v1.1.0</span>
+          <span class="version-pill">v1.2.0</span>
         </a>
         <nav class="nav-links" aria-label="Primary">
           <a href="#features">Features</a>
@@ -29,7 +29,7 @@
             rel="noopener noreferrer"
             >GitHub</a
           >
-          <a href="#download" class="nav-cta">Download v1.1</a>
+          <a href="#download" class="nav-cta">Download v1.2</a>
         </nav>
       </div>
     </header>
@@ -41,7 +41,7 @@
           <img src="logo.png" alt="MyPassKey Shield Key" class="hero-logo" />
           <div class="eyebrow">
             <span class="dot" aria-hidden="true"></span>
-            <span>Release v1.1.0 &middot; Build 2 &middot; Windows 10 / 11 (64-bit) &middot; Local-First</span>
+            <span>Release v1.2.0 &middot; Build 3 &middot; Windows, macOS &amp; Linux &middot; Local-First</span>
           </div>
           <h1>Your passwords, sealed on your device.</h1>
           <p class="hero-sub">
@@ -54,7 +54,7 @@
             <a
               id="hero-setup-btn"
               class="btn btn-primary"
-              href="https://github.com/udavinw/MyPassKey/releases/download/v1.1.0/MyPassKey-Setup-1.1.0-x64.exe"
+              href="https://github.com/udavinw/MyPassKey/releases/download/v1.2.0/MyPassKey-Setup-1.2.0-x64.exe"
             >
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -66,14 +66,14 @@
             <a
               id="hero-zip-btn"
               class="btn btn-secondary"
-              href="https://github.com/udavinw/MyPassKey/releases/download/v1.1.0/MyPassKey-v1.1.0-windows-x64.zip"
+              href="#download"
             >
-              <span>Portable Edition (.zip)</span>
+              <span>macOS, Linux &amp; Portable</span>
             </a>
           </div>
 
           <div class="hero-meta">
-            <span>Windows x64 Native Binary</span>
+            <span>Windows &middot; macOS &middot; Linux</span>
             <span>&middot;</span>
             <span id="meta-size">~4.2 MB Installer</span>
             <span>&middot;</span>
@@ -303,10 +303,10 @@
       <section id="download">
         <div class="container">
           <div class="section-header">
-            <div class="section-kicker">Public Release v1.1.0</div>
-            <h2>Download MyPassKey for Windows</h2>
+            <div class="section-kicker">Public Release v1.2.0</div>
+            <h2>Download MyPassKey</h2>
             <p>
-              Choose the guided Windows Setup wizard or the no-install Portable ZIP edition.
+              Native binaries for Windows, macOS (Apple Silicon &amp; Intel), and Linux &mdash; 100% compatible with the same encrypted <code class="mono">.mpk</code> vault.
             </p>
           </div>
 
@@ -318,26 +318,25 @@
                   <span class="badge-rec">Recommended</span>
                 </div>
                 <p style="color: var(--text-secondary); font-size: 0.9rem;">
-                  Standard Next &rarr; Install wizard with Start Menu &amp; Desktop shortcuts and
-                  clean Windows uninstaller.
+                  Standard Next &rarr; Install wizard with Start Menu &amp; Desktop shortcuts, bundled browser extension, and clean Windows uninstaller.
                 </p>
                 <ul class="dl-list">
                   <li>Install for current user (no admin needed) or all users</li>
                   <li>Stores default vault safely in <code class="mono">%APPDATA%\MyPassKey</code></li>
-                  <li>File: <code class="mono">MyPassKey-Setup-1.1.0-x64.exe</code> (<span id="setup-size">4.20 MB</span>)</li>
+                  <li>File: <code class="mono">MyPassKey-Setup-1.2.0-x64.exe</code> (<span id="setup-size">4.20 MB</span>)</li>
                 </ul>
               </div>
               <div>
                 <a
                   class="btn btn-primary"
                   style="width: 100%; margin-bottom: 12px;"
-                  href="https://github.com/udavinw/MyPassKey/releases/download/v1.1.0/MyPassKey-Setup-1.1.0-x64.exe"
+                  href="https://github.com/udavinw/MyPassKey/releases/download/v1.2.0/MyPassKey-Setup-1.2.0-x64.exe"
                 >
-                  Download Setup (.exe)
+                  Download Windows Setup (.exe)
                 </a>
                 <div class="hash-box" id="verify">
-                  <span class="mono hash-val" id="hash-setup" title="SHA-256">SHA-256: 960c0fa8d2ed34da1446b066365c751a0dbcda6a000e3fb825c5ee46120fd351</span>
-                  <button class="copy-btn" type="button" data-copy="960c0fa8d2ed34da1446b066365c751a0dbcda6a000e3fb825c5ee46120fd351">Copy</button>
+                  <span class="mono hash-val" id="hash-setup" title="SHA-256">SHA-256: 0000000000000000000000000000000000000000000000000000000000000000</span>
+                  <button class="copy-btn" type="button" data-copy="0000000000000000000000000000000000000000000000000000000000000000">Copy</button>
                 </div>
               </div>
             </div>
@@ -345,47 +344,121 @@
             <div class="dl-card">
               <div>
                 <div class="dl-top">
-                  <h3>Portable Edition</h3>
+                  <h3>Windows Portable Edition</h3>
                   <span class="version-pill">No Install</span>
                 </div>
                 <p style="color: var(--text-secondary); font-size: 0.9rem;">
-                  Single standalone executable inside a ZIP archive &mdash; ideal for USB drives or
+                  Standalone executable inside a ZIP archive &mdash; ideal for USB drives or
                   running without modifying Windows.
                 </p>
                 <ul class="dl-list">
                   <li>Extract anywhere and launch <code class="mono">MyPassKey.exe</code></li>
                   <li>Auto-detects a portable <code class="mono">vault.mpk</code> beside the exe</li>
-                  <li>File: <code class="mono">MyPassKey-v1.1.0-windows-x64.zip</code> (<span id="zip-size">3.00 MB</span>)</li>
+                  <li>File: <code class="mono">MyPassKey-v1.2.0-windows-x64.zip</code> (<span id="zip-size">3.00 MB</span>)</li>
                 </ul>
               </div>
               <div>
                 <a
                   class="btn btn-secondary"
                   style="width: 100%; margin-bottom: 12px;"
-                  href="https://github.com/udavinw/MyPassKey/releases/download/v1.1.0/MyPassKey-v1.1.0-windows-x64.zip"
+                  href="https://github.com/udavinw/MyPassKey/releases/download/v1.2.0/MyPassKey-v1.2.0-windows-x64.zip"
                 >
-                  Download Portable (.zip)
+                  Download Windows Portable (.zip)
                 </a>
                 <div class="hash-box">
-                  <span class="mono hash-val" id="hash-zip" title="SHA-256">SHA-256: 3efaa9391b7101a727b160244da25e3e1233fd9c0813b22a3ff6ddab1b3cf9bd</span>
-                  <button class="copy-btn" type="button" data-copy="3efaa9391b7101a727b160244da25e3e1233fd9c0813b22a3ff6ddab1b3cf9bd">Copy</button>
+                  <span class="mono hash-val" id="hash-zip" title="SHA-256">SHA-256: 0000000000000000000000000000000000000000000000000000000000000000</span>
+                  <button class="copy-btn" type="button" data-copy="0000000000000000000000000000000000000000000000000000000000000000">Copy</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="dl-card">
+              <div>
+                <div class="dl-top">
+                  <h3>macOS (.dmg)</h3>
+                  <span class="version-pill">Apple Silicon &amp; Intel</span>
+                </div>
+                <p style="color: var(--text-secondary); font-size: 0.9rem;">
+                  Native <code class="mono">MyPassKey.app</code> bundle inside a drag-to-Applications disk image for macOS 12+ (M1&ndash;M4 and Intel).
+                </p>
+                <ul class="dl-list">
+                  <li>Apple Silicon: <code class="mono">MyPassKey-v1.2.0-macos-arm64.dmg</code> (<span id="macos-arm64-size">DMG</span>)</li>
+                  <li>Intel x64: <code class="mono">MyPassKey-v1.2.0-macos-x64.dmg</code> (<span id="macos-x64-size">DMG</span>)</li>
+                  <li>Includes native Chrome, Edge &amp; Firefox extension bridge</li>
+                </ul>
+              </div>
+              <div>
+                <a
+                  class="btn btn-primary"
+                  style="width: 100%; margin-bottom: 8px;"
+                  href="https://github.com/udavinw/MyPassKey/releases/download/v1.2.0/MyPassKey-v1.2.0-macos-arm64.dmg"
+                >
+                  Download macOS Apple Silicon (.dmg)
+                </a>
+                <a
+                  class="btn btn-secondary"
+                  style="width: 100%; margin-bottom: 12px;"
+                  href="https://github.com/udavinw/MyPassKey/releases/download/v1.2.0/MyPassKey-v1.2.0-macos-x64.dmg"
+                >
+                  Download macOS Intel (.dmg)
+                </a>
+                <div class="hash-box">
+                  <span class="mono hash-val" id="hash-macos-arm64" title="SHA-256 (Apple Silicon)">SHA-256: see SHA256SUMS.txt</span>
+                  <button class="copy-btn" type="button" data-copy="https://github.com/udavinw/MyPassKey/releases/download/v1.2.0/SHA256SUMS.txt">Copy</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="dl-card">
+              <div>
+                <div class="dl-top">
+                  <h3>Linux x64 (.deb &amp; .tar.gz)</h3>
+                  <span class="version-pill">Ubuntu / Debian / Any Distro</span>
+                </div>
+                <p style="color: var(--text-secondary); font-size: 0.9rem;">
+                  Install via Debian/Ubuntu <code class="mono">.deb</code> package or extract the portable <code class="mono">.tar.gz</code> with <code class="mono">install.sh</code>.
+                </p>
+                <ul class="dl-list">
+                  <li>Debian / Ubuntu: <code class="mono">MyPassKey-1.2.0-amd64.deb</code> (<span id="linux-deb-size">DEB</span>)</li>
+                  <li>Portable tarball: <code class="mono">MyPassKey-v1.2.0-linux-x64.tar.gz</code> (<span id="linux-tar-size">TAR.GZ</span>)</li>
+                  <li>Includes <code class="mono">.desktop</code> launcher &amp; browser extension host</li>
+                </ul>
+              </div>
+              <div>
+                <a
+                  class="btn btn-primary"
+                  style="width: 100%; margin-bottom: 8px;"
+                  href="https://github.com/udavinw/MyPassKey/releases/download/v1.2.0/MyPassKey-1.2.0-amd64.deb"
+                >
+                  Download Debian / Ubuntu (.deb)
+                </a>
+                <a
+                  class="btn btn-secondary"
+                  style="width: 100%; margin-bottom: 12px;"
+                  href="https://github.com/udavinw/MyPassKey/releases/download/v1.2.0/MyPassKey-v1.2.0-linux-x64.tar.gz"
+                >
+                  Download Linux Portable (.tar.gz)
+                </a>
+                <div class="hash-box">
+                  <span class="mono hash-val" id="hash-linux" title="SHA-256 (tar.gz)">SHA-256: see SHA256SUMS.txt</span>
+                  <button class="copy-btn" type="button" data-copy="https://github.com/udavinw/MyPassKey/releases/download/v1.2.0/SHA256SUMS.txt">Copy</button>
                 </div>
               </div>
             </div>
           </div>
 
           <div class="notice-card">
-            <strong>Windows SmartScreen Note:</strong> Because MyPassKey is an independent
-            open-source release without a paid Authenticode EV certificate, Windows Defender
-            SmartScreen may show a one-time <em>"Windows protected your PC"</em> prompt on
-            first launch. Click <strong>More info &rarr; Run anyway</strong>, and optionally verify
-            your download against the SHA-256 hash above:
+            <strong>OS Verification Note (SmartScreen &amp; macOS Gatekeeper):</strong> Because MyPassKey is an independent
+            open-source release without paid EV / Apple Developer ID code-signing certificates, Windows SmartScreen
+            may prompt <strong>More info &rarr; Run anyway</strong>, and macOS Gatekeeper may ask you to
+            <strong>Right-click &rarr; Open</strong> on first launch (or run <code class="mono">xattr -dr com.apple.quarantine /Applications/MyPassKey.app</code>).
+            You can always verify your download against <code class="mono">SHA256SUMS.txt</code>:
             <div class="verify-cmd">
-              <code class="mono">Get-FileHash .\MyPassKey-Setup-1.1.0-x64.exe -Algorithm SHA256</code>
+              <code class="mono">Get-FileHash .\MyPassKey-Setup-1.2.0-x64.exe -Algorithm SHA256</code>
               <button
                 class="copy-btn"
                 type="button"
-                data-copy="Get-FileHash .\MyPassKey-Setup-1.1.0-x64.exe -Algorithm SHA256"
+                data-copy="Get-FileHash .\MyPassKey-Setup-1.2.0-x64.exe -Algorithm SHA256"
               >
                 Copy
               </button>
@@ -409,8 +482,8 @@
         </div>
         <div class="footer-links">
           <a href="https://github.com/udavinw/MyPassKey" target="_blank" rel="noopener noreferrer">Source Code</a>
-          <a href="https://github.com/udavinw/MyPassKey/releases/tag/v1.1.0" target="_blank" rel="noopener noreferrer">Release v1.1.0</a>
-          <a href="https://github.com/udavinw/MyPassKey/releases/download/v1.1.0/SHA256SUMS.txt" target="_blank" rel="noopener noreferrer">SHA256SUMS.txt</a>
+          <a href="https://github.com/udavinw/MyPassKey/releases/tag/v1.2.0" target="_blank" rel="noopener noreferrer">Release v1.2.0</a>
+          <a href="https://github.com/udavinw/MyPassKey/releases/download/v1.2.0/SHA256SUMS.txt" target="_blank" rel="noopener noreferrer">SHA256SUMS.txt</a>
         </div>
       </div>
     </footer>

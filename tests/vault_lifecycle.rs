@@ -536,20 +536,32 @@ fn updater_required_build_gate_and_settings_backward_compatibility() {
     // A manifest requiring a higher build than APP_BUILD_NUMBER triggers a Required update block.
     let manifest = UpdateManifest {
         schema_version: 1,
-        latest_version: "1.2.0".to_owned(),
+        latest_version: "9.9.0".to_owned(),
         latest_build: APP_BUILD_NUMBER + 1,
-        min_required_version: Some("1.2.0".to_owned()),
+        min_required_version: Some("9.9.0".to_owned()),
         min_required_build: Some(APP_BUILD_NUMBER + 1),
         required_reason: Some("Major security fix required.".to_owned()),
         release_date: Some("2026-12-25".to_owned()),
         release_notes_url: Some(
-            "https://github.com/udavinw/MyPassKey/releases/tag/v1.2.0".to_owned(),
+            "https://github.com/udavinw/MyPassKey/releases/tag/v9.9.0".to_owned(),
         ),
         download_url: Some(
-            "https://github.com/udavinw/MyPassKey/releases/download/v1.2.0/MyPassKey-Setup-1.2.0-x64.exe"
+            "https://github.com/udavinw/MyPassKey/releases/download/v9.9.0/MyPassKey-Setup-9.9.0-x64.exe"
                 .to_owned(),
         ),
         portable_url: None,
+        macos_arm64_url: Some(
+            "https://github.com/udavinw/MyPassKey/releases/download/v9.9.0/MyPassKey-v9.9.0-macos-arm64.dmg"
+                .to_owned(),
+        ),
+        macos_x64_url: Some(
+            "https://github.com/udavinw/MyPassKey/releases/download/v9.9.0/MyPassKey-v9.9.0-macos-x64.dmg"
+                .to_owned(),
+        ),
+        linux_x64_url: Some(
+            "https://github.com/udavinw/MyPassKey/releases/download/v9.9.0/MyPassKey-v9.9.0-linux-x64.tar.gz"
+                .to_owned(),
+        ),
         installer_sha256: None,
         highlights: vec!["Critical security update".to_owned()],
     };
@@ -567,7 +579,7 @@ fn updater_required_build_gate_and_settings_backward_compatibility() {
     assert!(
         evaluate_persisted_floor(&floor, env!("CARGO_PKG_VERSION"), APP_BUILD_NUMBER).is_some()
     );
-    assert!(evaluate_persisted_floor(&floor, "1.2.0", APP_BUILD_NUMBER + 1).is_none());
+    assert!(evaluate_persisted_floor(&floor, "9.9.0", APP_BUILD_NUMBER + 1).is_none());
 
     // Hosted `docs/update.json` manifest is valid JSON, matches current release, and requires v1.0.0 to upgrade.
     let hosted_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

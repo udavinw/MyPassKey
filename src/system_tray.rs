@@ -11,6 +11,7 @@ use mypasskey::model::QuickSearchHotkey;
 
 /// Asynchronous user actions emitted by the system tray icon, tray context menu, or global hotkey.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub enum TrayEvent {
     /// Show and focus the main MyPassKey window.
     ShowMainWindow,
@@ -31,6 +32,7 @@ pub enum TrayEvent {
 
 /// Live OS registration status for the global Quick-Search hotkey.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub enum HotkeyStatus {
     /// Global hotkey is registered and actively listening.
     Active(QuickSearchHotkey),
@@ -48,6 +50,7 @@ pub enum HotkeyStatus {
 /// Snapshot of UI runtime state shared with the tray thread for dynamic menu labels,
 /// tooltip text, and zero-CPU hidden-window background ticks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub struct TrayRuntimeState {
     pub is_unlocked: bool,
     pub hidden_in_tray: bool,

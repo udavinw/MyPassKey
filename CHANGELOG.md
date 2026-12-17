@@ -12,6 +12,21 @@ _No unreleased changes yet._
 
 ---
 
+## [1.2.0] — 2026-12-17 (Build 3)
+
+### Cross-Platform Releases (Windows, macOS & Linux)
+- **macOS Releases (Apple Silicon `arm64` & Intel `x64`)**:
+  - Added signed-structure `.app` bundle + `.dmg` disk image packaging (`scripts/package-macos.sh`) bundling `mypasskey`, `mypasskey-native-host`, generated `.icns` icon, and `browser-extension/`.
+  - Added native macOS browser detection (`/Applications/*.app`) in `src/browser.rs` and per-user macOS Native Messaging registration (`~/Library/Application Support/...`) in `src/browser_bridge.rs`.
+- **Linux x64 Releases (`.tar.gz` & `.deb`)**:
+  - Added Linux `.tar.gz` portable archive (with `install.sh`, `.desktop` launcher, icon, and `browser-extension/`) and Debian/Ubuntu `.deb` package (`scripts/package-linux.sh`).
+  - Added Linux `PATH` browser detection and per-user Native Messaging registration (`~/.config/...`, `~/.mozilla/native-messaging-hosts/...`) in `src/browser_bridge.rs`.
+- **Cross-Platform Updater & Multi-OS CI**:
+  - Extended `UpdateManifest` (`src/updater.rs`, `docs/update.json`) with `macos_arm64_url`, `macos_x64_url`, and `linux_x64_url` while remaining 100% backward-compatible with `v1.0.0` and `v1.1.0` Windows installs.
+  - Upgraded GitHub Actions CI and Release workflows to verify, build, package, checksum, and publish Windows, macOS (ARM64 + Intel), and Linux (`.tar.gz` + `.deb`) binaries together automatically.
+
+---
+
 ## [1.1.0] — 2026-12-17 (Build 2)
 
 See [docs/RELEASE_NOTES_v1.1.0.md](docs/RELEASE_NOTES_v1.1.0.md) for full release notes and SHA-256 checksums.

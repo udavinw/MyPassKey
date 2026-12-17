@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Packages MyPassKey Windows x64 Portable ZIP, Inno Setup Installer, SHA256SUMS.txt,
     docs/update.json, docs/RELEASE_NOTES_v<Version>.md, and docs/index.html.
@@ -19,7 +19,11 @@ param(
 
     [string]$RequiredReason = "",
 
-    [string]$PreviousTag = ""
+    [string]$PreviousTag = "",
+
+    [switch]$WindowsArtifactsOnly,
+
+    [switch]$FinalizeRelease
 )
 
 Set-StrictMode -Version Latest
@@ -43,15 +47,25 @@ Set-Location $repoRoot
 
 $mainExe = Join-Path $repoRoot "target\release\mypasskey.exe"
 $hostExe = Join-Path $repoRoot "target\release\mypasskey-native-host.exe"
-if (-not (Test-Path $mainExe)) { throw "Missing release binary: $mainExe" }
-if (-not (Test-Path $hostExe)) { throw "Missing native host binary: $hostExe" }
 
 $distDir = Join-Path $repoRoot "dist"
 $portableName = "MyPassKey-v$Version-windows-x64"
 $portableDir = Join-Path $distDir $portableName
 $zipPath = Join-Path $distDir "$portableName.zip"
 $setupPath = Join-Path $distDir "MyPassKey-Setup-$Version-x64.exe"
+$macArmName = "MyPassKey-v$Version-macos-arm64.dmg"
+$macArmPath = Join-Path $distDir $macArmName
+$macX64Name = "MyPassKey-v$Version-macos-x64.dmg"
+$macX64Path = Join-Path $distDir $macX64Name
+$linuxTarName = "MyPassKey-v$Version-linux-x64.tar.gz"
+$linuxTarPath = Join-Path $distDir $linuxTarName
+$linuxDebName = "MyPassKey-$Version-amd64.deb"
+$linuxDebPath = Join-Path $distDir $linuxDebName
 $sumsPath = Join-Path $distDir "SHA256SUMS.txt"
+
+if (-not $FinalizeRelease) {
+if (-not (Test-Path $mainExe)) { throw "Missing release binary: $mainExe" }
+if (-not (Test-Path $hostExe)) { throw "Missing native host binary: $hostExe" }
 
 New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
 
@@ -136,27 +150,53 @@ for ($attempt = 1; $attempt -le 3; $attempt++) {
 if (-not $isccOk) {
     throw "ISCC.exe failed after 3 attempts (last exit code $LASTEXITCODE)"
 }
+} # end if (-not $FinalizeRelease)
 
 function Get-LowerSha256([string]$Path) {
     return (Get-FileHash -Path $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
+if (-not (Test-Path $setupPath)) { throw "Missing Windows installer: $setupPath" }
+if (-not (Test-Path $zipPath)) { throw "Missing Windows portable ZIP: $zipPath" }
+
 $setupHash = Get-LowerSha256 $setupPath
 $zipHash = Get-LowerSha256 $zipPath
-$exeHash = Get-LowerSha256 (Join-Path $portableDir "MyPassKey.exe")
-$hostHash = Get-LowerSha256 (Join-Path $portableDir "mypasskey-native-host.exe")
+$exePathInPortable = Join-Path $portableDir "MyPassKey.exe"
+$hostPathInPortable = Join-Path $portableDir "mypasskey-native-host.exe"
+$exeHash = if (Test-Path $exePathInPortable) { Get-LowerSha256 $exePathInPortable } else { "" }
+$hostHash = if (Test-Path $hostPathInPortable) { Get-LowerSha256 $hostPathInPortable } else { "" }
+$macArmHash = if (Test-Path $macArmPath) { Get-LowerSha256 $macArmPath } else { "" }
+$macX64Hash = if (Test-Path $macX64Path) { Get-LowerSha256 $macX64Path } else { "" }
+$linuxTarHash = if (Test-Path $linuxTarPath) { Get-LowerSha256 $linuxTarPath } else { "" }
+$linuxDebHash = if (Test-Path $linuxDebPath) { Get-LowerSha256 $linuxDebPath } else { "" }
 
 $setupMb = "{0:N2}" -f ((Get-Item $setupPath).Length / 1MB)
 $zipMb = "{0:N2}" -f ((Get-Item $zipPath).Length / 1MB)
 $setupApproxMb = "{0:N1}" -f ((Get-Item $setupPath).Length / 1MB)
+$macArmMb = if (Test-Path $macArmPath) { "{0:N2}" -f ((Get-Item $macArmPath).Length / 1MB) } else { "" }
+$macX64Mb = if (Test-Path $macX64Path) { "{0:N2}" -f ((Get-Item $macX64Path).Length / 1MB) } else { "" }
+$linuxTarMb = if (Test-Path $linuxTarPath) { "{0:N2}" -f ((Get-Item $linuxTarPath).Length / 1MB) } else { "" }
+$linuxDebMb = if (Test-Path $linuxDebPath) { "{0:N2}" -f ((Get-Item $linuxDebPath).Length / 1MB) } else { "" }
 
 $sumLines = @(
     "$setupHash  MyPassKey-Setup-$Version-x64.exe",
-    "$zipHash  $portableName.zip",
-    "$exeHash  $portableName/MyPassKey.exe",
-    "$hostHash  $portableName/mypasskey-native-host.exe"
+    "$zipHash  $portableName.zip"
 )
+if ($exeHash) { $sumLines += "$exeHash  $portableName/MyPassKey.exe" }
+if ($hostHash) { $sumLines += "$hostHash  $portableName/mypasskey-native-host.exe" }
+if ($macArmHash) { $sumLines += "$macArmHash  $macArmName" }
+if ($macX64Hash) { $sumLines += "$macX64Hash  $macX64Name" }
+if ($linuxTarHash) { $sumLines += "$linuxTarHash  $linuxTarName" }
+if ($linuxDebHash) { $sumLines += "$linuxDebHash  $linuxDebName" }
 Set-Content -Path $sumsPath -Value $sumLines -Encoding ASCII
+
+if ($WindowsArtifactsOnly) {
+    Write-Host "Packaged Windows artifacts for MyPassKey v$Version (Build $BuildNumber)."
+    Write-Host "  Installer : $setupPath ($setupMb MB)  SHA-256=$setupHash"
+    Write-Host "  Portable  : $zipPath ($zipMb MB)  SHA-256=$zipHash"
+    $global:LASTEXITCODE = 0
+    exit 0
+}
 
 # Gather recent commit highlights (fallback when creating a new auto-bumped release)
 $commitHighlights = @()
@@ -226,6 +266,9 @@ $releaseDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd")
 $releaseNotesUrl = "https://github.com/udavinw/MyPassKey/releases/tag/v$Version"
 $downloadUrl = "https://github.com/udavinw/MyPassKey/releases/download/v$Version/MyPassKey-Setup-$Version-x64.exe"
 $portableUrl = "https://github.com/udavinw/MyPassKey/releases/download/v$Version/$portableName.zip"
+$macArmUrl = "https://github.com/udavinw/MyPassKey/releases/download/v$Version/$macArmName"
+$macX64Url = "https://github.com/udavinw/MyPassKey/releases/download/v$Version/$macX64Name"
+$linuxTarUrl = "https://github.com/udavinw/MyPassKey/releases/download/v$Version/$linuxTarName"
 
 $updateObj = [ordered]@{
     schema_version       = 1
@@ -238,6 +281,9 @@ $updateObj = [ordered]@{
     release_notes_url    = $releaseNotesUrl
     download_url         = $downloadUrl
     portable_url         = $portableUrl
+    macos_arm64_url      = $macArmUrl
+    macos_x64_url        = $macX64Url
+    linux_x64_url        = $linuxTarUrl
     installer_sha256     = $setupHash
     highlights           = $highlights
 }
@@ -245,12 +291,10 @@ Write-Utf8NoBom $updateJsonPath (($updateObj | ConvertTo-Json -Depth 4) + "`n")
 
 # Update or generate docs/RELEASE_NOTES_v<Version>.md
 $notesPath = Join-Path $repoRoot "docs\RELEASE_NOTES_v$Version.md"
+$sumBlockBody = $sumLines -join "`r`n"
 $checksumBlock = @"
 ``````text
-$setupHash  MyPassKey-Setup-$Version-x64.exe
-$zipHash  $portableName.zip
-$exeHash  $portableName/MyPassKey.exe
-$hostHash  $portableName/mypasskey-native-host.exe
+$sumBlockBody
 ``````
 "@
 
@@ -259,20 +303,33 @@ if (Test-Path $notesPath) {
     $notesText = [regex]::Replace($notesText, '```text[\s\S]*?```', $checksumBlock, 1)
     $notesText = [regex]::Replace($notesText, 'MyPassKey-Setup-' + [regex]::Escape($Version) + '-x64\.exe`\s*\(`[^`]+`\)', "MyPassKey-Setup-$Version-x64.exe`` (``$setupMb MB``)")
     $notesText = [regex]::Replace($notesText, [regex]::Escape($portableName) + '\.zip`\s*\(`[^`]+`\)', "$portableName.zip`` (``$zipMb MB``)")
+    if ($macArmMb) { $notesText = [regex]::Replace($notesText, [regex]::Escape($macArmName) + '`\s*\(`[^`]+`\)', "$macArmName`` (``$macArmMb MB``)") }
+    if ($macX64Mb) { $notesText = [regex]::Replace($notesText, [regex]::Escape($macX64Name) + '`\s*\(`[^`]+`\)', "$macX64Name`` (``$macX64Mb MB``)") }
+    if ($linuxTarMb) { $notesText = [regex]::Replace($notesText, [regex]::Escape($linuxTarName) + '`\s*\(`[^`]+`\)', "$linuxTarName`` (``$linuxTarMb MB``)") }
+    if ($linuxDebMb) { $notesText = [regex]::Replace($notesText, [regex]::Escape($linuxDebName) + '`\s*\(`[^`]+`\)', "$linuxDebName`` (``$linuxDebMb MB``)") }
     Write-Utf8NoBom $notesPath $notesText
 } else {
     $bulletLines = ($highlights | ForEach-Object { "- $_" }) -join "`r`n"
+    $dlLines = @(
+        "- **Windows Setup Installer (Recommended)**: ``MyPassKey-Setup-$Version-x64.exe`` (``$setupMb MB``)",
+        "- **Windows Portable Edition (No Install)**: ``$portableName.zip`` (``$zipMb MB``)"
+    )
+    if ($macArmMb) { $dlLines += "- **macOS Apple Silicon (M1–M4)**: ``$macArmName`` (``$macArmMb MB``)" }
+    if ($macX64Mb) { $dlLines += "- **macOS Intel (x64)**: ``$macX64Name`` (``$macX64Mb MB``)" }
+    if ($linuxDebMb) { $dlLines += "- **Linux Debian / Ubuntu (`.deb`)**: ``$linuxDebName`` (``$linuxDebMb MB``)" }
+    if ($linuxTarMb) { $dlLines += "- **Linux Portable (`.tar.gz`)**: ``$linuxTarName`` (``$linuxTarMb MB``)" }
+    $dlBlock = $dlLines -join "`r`n"
+
     $newNotes = @"
 <!-- build-number: $BuildNumber -->
 <!-- min-required-version: $minReqVersion -->
 <!-- min-required-build: $minReqBuild -->
 <!-- required-reason: $effectiveReason -->
 
-# MyPassKey v$Version (Build $BuildNumber) $emDash Windows x64 Release
+# MyPassKey v$Version (Build $BuildNumber) $emDash Windows, macOS & Linux Release
 
 ## Downloads
-- **Windows Setup Installer (Recommended)**: ``MyPassKey-Setup-$Version-x64.exe`` (``$setupMb MB``)
-- **Portable Edition (No Install)**: ``$portableName.zip`` (``$zipMb MB``)
+$dlBlock
 
 ## Highlights
 $bulletLines
@@ -280,10 +337,10 @@ $bulletLines
 ## SHA-256 Checksums
 $checksumBlock
 
-Verify in PowerShell:
-``````powershell
-Get-FileHash .\MyPassKey-Setup-$Version-x64.exe -Algorithm SHA256
-``````
+Verify checksums:
+- **Windows (PowerShell):** ``Get-FileHash .\MyPassKey-Setup-$Version-x64.exe -Algorithm SHA256``
+- **macOS:** ``shasum -a 256 $macArmName``
+- **Linux:** ``sha256sum $linuxTarName``
 
 ---
 Copyright $copySign 2026 Developed by **Udavin Wijesundara** $emDash [udavinwijesundara.com](https://udavinwijesundara.com)
@@ -306,14 +363,28 @@ if (Test-Path $indexPath) {
     $html = [regex]::Replace($html, 'releases/tag/v\d+\.\d+\.\d+', "releases/tag/v$Version")
     $html = [regex]::Replace($html, 'releases/download/v\d+\.\d+\.\d+/MyPassKey-Setup-\d+\.\d+\.\d+-x64\.exe', "releases/download/v$Version/MyPassKey-Setup-$Version-x64.exe")
     $html = [regex]::Replace($html, 'releases/download/v\d+\.\d+\.\d+/MyPassKey-v\d+\.\d+\.\d+-windows-x64\.zip', "releases/download/v$Version/$portableName.zip")
+    $html = [regex]::Replace($html, 'releases/download/v\d+\.\d+\.\d+/MyPassKey-v\d+\.\d+\.\d+-macos-arm64\.dmg', "releases/download/v$Version/$macArmName")
+    $html = [regex]::Replace($html, 'releases/download/v\d+\.\d+\.\d+/MyPassKey-v\d+\.\d+\.\d+-macos-x64\.dmg', "releases/download/v$Version/$macX64Name")
+    $html = [regex]::Replace($html, 'releases/download/v\d+\.\d+\.\d+/MyPassKey-v\d+\.\d+\.\d+-linux-x64\.tar\.gz', "releases/download/v$Version/$linuxTarName")
+    $html = [regex]::Replace($html, 'releases/download/v\d+\.\d+\.\d+/MyPassKey-\d+\.\d+\.\d+-amd64\.deb', "releases/download/v$Version/$linuxDebName")
     $html = [regex]::Replace($html, 'releases/download/v\d+\.\d+\.\d+/SHA256SUMS\.txt', "releases/download/v$Version/SHA256SUMS.txt")
     $html = [regex]::Replace($html, 'MyPassKey-Setup-\d+\.\d+\.\d+-x64\.exe', "MyPassKey-Setup-$Version-x64.exe")
     $html = [regex]::Replace($html, 'MyPassKey-v\d+\.\d+\.\d+-windows-x64\.zip', "$portableName.zip")
+    $html = [regex]::Replace($html, 'MyPassKey-v\d+\.\d+\.\d+-macos-arm64\.dmg', $macArmName)
+    $html = [regex]::Replace($html, 'MyPassKey-v\d+\.\d+\.\d+-macos-x64\.dmg', $macX64Name)
+    $html = [regex]::Replace($html, 'MyPassKey-v\d+\.\d+\.\d+-linux-x64\.tar\.gz', $linuxTarName)
+    $html = [regex]::Replace($html, 'MyPassKey-\d+\.\d+\.\d+-amd64\.deb', $linuxDebName)
     $html = [regex]::Replace($html, '<span id="meta-size">[^<]+</span>', "<span id=`"meta-size`">~$setupApproxMb MB Installer</span>")
     $html = [regex]::Replace($html, '<span id="setup-size">[^<]+</span>', "<span id=`"setup-size`">$setupMb MB</span>")
     $html = [regex]::Replace($html, '<span id="zip-size">[^<]+</span>', "<span id=`"zip-size`">$zipMb MB</span>")
+    if ($macArmMb) { $html = [regex]::Replace($html, '<span id="macos-arm64-size">[^<]+</span>', "<span id=`"macos-arm64-size`">$macArmMb MB</span>") }
+    if ($macX64Mb) { $html = [regex]::Replace($html, '<span id="macos-x64-size">[^<]+</span>', "<span id=`"macos-x64-size`">$macX64Mb MB</span>") }
+    if ($linuxDebMb) { $html = [regex]::Replace($html, '<span id="linux-deb-size">[^<]+</span>', "<span id=`"linux-deb-size`">$linuxDebMb MB</span>") }
+    if ($linuxTarMb) { $html = [regex]::Replace($html, '<span id="linux-tar-size">[^<]+</span>', "<span id=`"linux-tar-size`">$linuxTarMb MB</span>") }
     $html = [regex]::Replace($html, '<span class="mono hash-val" id="hash-setup" title="SHA-256">SHA-256: [0-9a-f]{64}</span>\s*<button class="copy-btn" type="button" data-copy="[0-9a-f]{64}">Copy</button>', "<span class=`"mono hash-val`" id=`"hash-setup`" title=`"SHA-256`">SHA-256: $setupHash</span>`r`n                  <button class=`"copy-btn`" type=`"button`" data-copy=`"$setupHash`">Copy</button>")
     $html = [regex]::Replace($html, '<span class="mono hash-val" id="hash-zip" title="SHA-256">SHA-256: [0-9a-f]{64}</span>\s*<button class="copy-btn" type="button" data-copy="[0-9a-f]{64}">Copy</button>', "<span class=`"mono hash-val`" id=`"hash-zip`" title=`"SHA-256`">SHA-256: $zipHash</span>`r`n                  <button class=`"copy-btn`" type=`"button`" data-copy=`"$zipHash`">Copy</button>")
+    if ($macArmHash) { $html = [regex]::Replace($html, '<span class="mono hash-val" id="hash-macos-arm64" title="SHA-256">SHA-256: [^<]+</span>\s*<button class="copy-btn" type="button" data-copy="[^"]*">Copy</button>', "<span class=`"mono hash-val`" id=`"hash-macos-arm64`" title=`"SHA-256`">SHA-256: $macArmHash</span>`r`n                  <button class=`"copy-btn`" type=`"button`" data-copy=`"$macArmHash`">Copy</button>") }
+    if ($linuxTarHash) { $html = [regex]::Replace($html, '<span class="mono hash-val" id="hash-linux" title="SHA-256">SHA-256: [^<]+</span>\s*<button class="copy-btn" type="button" data-copy="[^"]*">Copy</button>', "<span class=`"mono hash-val`" id=`"hash-linux`" title=`"SHA-256`">SHA-256: $linuxTarHash</span>`r`n                  <button class=`"copy-btn`" type=`"button`" data-copy=`"$linuxTarHash`">Copy</button>") }
 
     Write-Utf8NoBom $indexPath $html
 }

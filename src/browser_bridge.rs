@@ -17,7 +17,9 @@ use mypasskey::native_messaging::{
     read_native_message, tokens_equal_ct, write_native_message, BridgeEndpoint, BridgeWireRequest,
     ExtensionRequest, ExtensionResponse, NATIVE_HOST_EXE_NAME, PROTOCOL_VERSION,
 };
-use mypasskey::storage::{app_data_dir, write_private_file_atomic};
+#[cfg(windows)]
+use mypasskey::storage::app_data_dir;
+use mypasskey::storage::write_private_file_atomic;
 use rand::rngs::OsRng;
 use rand::RngCore;
 use zeroize::{Zeroize, Zeroizing};
@@ -311,13 +313,15 @@ pub fn locate_native_host_exe() -> Option<PathBuf> {
     None
 }
 
-/// Directory storing the generated Native Messaging manifest JSON files.
+/// Directory storing the generated Native Messaging manifest JSON files (Windows).
+#[cfg(windows)]
 pub fn native_manifests_dir() -> Option<PathBuf> {
     app_data_dir().map(|d| d.join("native-messaging"))
 }
 
-/// Writes the Chromium & Firefox Native Messaging manifests and registers per-user Windows
-/// `HKCU` registry entries for Chrome, Edge, and Firefox (no admin rights required).
+/// Writes the Chromium & Firefox Native Messaging manifests and registers them per-user
+/// (Windows `HKCU` registry keys, macOS `~/Library/Application Support/...`, or Linux
+/// `~/.config/...` & `~/.mozilla/native-messaging-hosts/...` — no admin rights required).
 pub fn register_native_messaging_hosts(
     chrome_extension_ids: &[String],
 ) -> Result<BrowserRegistrationStatus, String> {
@@ -326,40 +330,49 @@ pub fn register_native_messaging_hosts(
             "Could not find {NATIVE_HOST_EXE_NAME} next to MyPassKey. Build or install both binaries together."
         )
     })?;
-    let manifests_dir = native_manifests_dir()
-        .ok_or_else(|| "Could not determine application data directory.".to_owned())?;
-    fs::create_dir_all(&manifests_dir)
-        .map_err(|e| format!("Could not create native messaging folder: {e}"))?;
-
     let host_str = host_exe.to_string_lossy().into_owned();
-    let chromium_path = manifests_dir.join("com.mypasskey.native.chromium.json");
-    let firefox_path = manifests_dir.join("com.mypasskey.native.firefox.json");
-
-    fs::write(
-        &chromium_path,
-        chromium_native_manifest_json(&host_str, chrome_extension_ids),
-    )
-    .map_err(|e| format!("Could not write Chrome/Edge manifest: {e}"))?;
-    fs::write(&firefox_path, firefox_native_manifest_json(&host_str))
-        .map_err(|e| format!("Could not write Firefox manifest: {e}"))?;
+    let chromium_json = chromium_native_manifest_json(&host_str, chrome_extension_ids);
+    let firefox_json = firefox_native_manifest_json(&host_str);
 
     #[cfg(windows)]
     {
+        let manifests_dir = native_manifests_dir()
+            .ok_or_else(|| "Could not determine application data directory.".to_owned())?;
+        fs::create_dir_all(&manifests_dir)
+            .map_err(|e| format!("Could not create native messaging folder: {e}"))?;
+
+        let chromium_path = manifests_dir.join("com.mypasskey.native.chromium.json");
+        let firefox_path = manifests_dir.join("com.mypasskey.native.firefox.json");
+
+        fs::write(&chromium_path, &chromium_json)
+            .map_err(|e| format!("Could not write Chrome/Edge manifest: {e}"))?;
+        fs::write(&firefox_path, &firefox_json)
+            .map_err(|e| format!("Could not write Firefox manifest: {e}"))?;
+
         win_reg::register_hkcu_manifests(&chromium_path, &firefox_path)?;
+    }
+
+    #[cfg(not(windows))]
+    {
+        unix_reg::register_user_manifests(&chromium_json, &firefox_json)?;
     }
 
     Ok(query_registration_status())
 }
 
-/// Removes per-user Windows Native Messaging registry keys and manifest JSON files.
+/// Removes per-user Native Messaging registry keys / manifest JSON files.
 pub fn unregister_native_messaging_hosts() -> Result<BrowserRegistrationStatus, String> {
     #[cfg(windows)]
     {
         win_reg::unregister_hkcu_manifests();
+        if let Some(dir) = native_manifests_dir() {
+            let _ = fs::remove_file(dir.join("com.mypasskey.native.chromium.json"));
+            let _ = fs::remove_file(dir.join("com.mypasskey.native.firefox.json"));
+        }
     }
-    if let Some(dir) = native_manifests_dir() {
-        let _ = fs::remove_file(dir.join("com.mypasskey.native.chromium.json"));
-        let _ = fs::remove_file(dir.join("com.mypasskey.native.firefox.json"));
+    #[cfg(not(windows))]
+    {
+        unix_reg::unregister_user_manifests();
     }
     Ok(query_registration_status())
 }
@@ -379,11 +392,101 @@ pub fn query_registration_status() -> BrowserRegistrationStatus {
     }
     #[cfg(not(windows))]
     {
+        let (chrome, edge, firefox) = unix_reg::query_user_registration();
         BrowserRegistrationStatus {
             host_exe_path,
-            chrome_registered: false,
-            edge_registered: false,
-            firefox_registered: false,
+            chrome_registered: chrome,
+            edge_registered: edge,
+            firefox_registered: firefox,
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod unix_reg {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use mypasskey::native_messaging::NATIVE_HOST_NAME;
+
+    fn manifest_filename() -> String {
+        format!("{NATIVE_HOST_NAME}.json")
+    }
+
+    fn browser_manifest_paths() -> Option<(PathBuf, PathBuf, PathBuf)> {
+        let home = PathBuf::from(std::env::var_os("HOME")?);
+        let file = manifest_filename();
+        #[cfg(target_os = "macos")]
+        {
+            let app_support = home.join("Library").join("Application Support");
+            Some((
+                app_support
+                    .join("Google")
+                    .join("Chrome")
+                    .join("NativeMessagingHosts")
+                    .join(&file),
+                app_support
+                    .join("Microsoft Edge")
+                    .join("NativeMessagingHosts")
+                    .join(&file),
+                app_support
+                    .join("Mozilla")
+                    .join("NativeMessagingHosts")
+                    .join(&file),
+            ))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let config = home.join(".config");
+            Some((
+                config
+                    .join("google-chrome")
+                    .join("NativeMessagingHosts")
+                    .join(&file),
+                config
+                    .join("microsoft-edge")
+                    .join("NativeMessagingHosts")
+                    .join(&file),
+                home.join(".mozilla")
+                    .join("native-messaging-hosts")
+                    .join(&file),
+            ))
+        }
+    }
+
+    fn write_manifest(path: &Path, content: &str) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
+        }
+        fs::write(path, content).map_err(|e| format!("Could not write {}: {e}", path.display()))
+    }
+
+    pub(super) fn register_user_manifests(
+        chromium_json: &str,
+        firefox_json: &str,
+    ) -> Result<(), String> {
+        let Some((chrome, edge, firefox)) = browser_manifest_paths() else {
+            return Err("Could not determine HOME directory for Native Messaging.".to_owned());
+        };
+        write_manifest(&chrome, chromium_json)?;
+        write_manifest(&edge, chromium_json)?;
+        write_manifest(&firefox, firefox_json)?;
+        Ok(())
+    }
+
+    pub(super) fn unregister_user_manifests() {
+        if let Some((chrome, edge, firefox)) = browser_manifest_paths() {
+            let _ = fs::remove_file(chrome);
+            let _ = fs::remove_file(edge);
+            let _ = fs::remove_file(firefox);
+        }
+    }
+
+    pub(super) fn query_user_registration() -> (bool, bool, bool) {
+        match browser_manifest_paths() {
+            Some((chrome, edge, firefox)) => (chrome.is_file(), edge.is_file(), firefox.is_file()),
+            None => (false, false, false),
         }
     }
 }

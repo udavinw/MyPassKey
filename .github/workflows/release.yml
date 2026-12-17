@@ -8,6 +8,7 @@ on:
       - "README.md"
       - "AGENTS.md"
       - "FUTURE_FEATURES.md"
+      - "SECURITY_AUDIT.md"
       - "docs/RELEASE_NOTES_*.md"
       - "docs/update.json"
       - "docs/index.html"
@@ -42,33 +43,23 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  release:
-    name: Verify, Package & Publish Windows x64 Release
-    runs-on: windows-latest
+  plan:
+    name: Plan Release Version & Policy
+    runs-on: ubuntu-latest
     if: github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message, 'chore(release):')
+    outputs:
+      should_release: ${{ steps.plan.outputs.should_release }}
+      did_bump: ${{ steps.plan.outputs.did_bump }}
+      version: ${{ steps.plan.outputs.version }}
+      build: ${{ steps.plan.outputs.build }}
+      prev_tag: ${{ steps.plan.outputs.prev_tag }}
+      mark_required: ${{ steps.plan.outputs.mark_required }}
+      required_reason: ${{ steps.plan.outputs.required_reason }}
     steps:
       - name: Checkout repository (full history & tags)
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-
-      - name: Cache Cargo registry and build artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Run Clippy (warnings as errors)
-        run: cargo clippy --all-targets -- -D warnings
-
-      - name: Run unit and integration tests
-        run: cargo test
 
       - name: Determine release version, build number, and required-build policy
         id: plan
@@ -90,7 +81,7 @@ jobs:
           $patch = [int]$Matches[3]
           $currentVersion = "$major.$minor.$patch"
 
-          $libText = Get-Content "src\lib.rs" -Raw
+          $libText = Get-Content "src/lib.rs" -Raw
           if ($libText -notmatch 'pub const APP_BUILD_NUMBER:\s*u32\s*=\s*(\d+);') {
             throw "Could not parse APP_BUILD_NUMBER from src/lib.rs"
           }
@@ -149,16 +140,6 @@ jobs:
             }
             $nextVersion = "$major.$minor.$patch"
             $nextBuild = $currentBuild + 1
-
-            $cargoUpdated = [regex]::Replace($cargoText, '(?m)^version\s*=\s*"\d+\.\d+\.\d+"', "version = `"$nextVersion`"", 1)
-            Set-Content -Path "Cargo.toml" -Value $cargoUpdated -Encoding UTF8 -NoNewline
-
-            $libUpdated = [regex]::Replace($libText, 'pub const APP_BUILD_NUMBER:\s*u32\s*=\s*\d+;', "pub const APP_BUILD_NUMBER: u32 = $nextBuild;", 1)
-            Set-Content -Path "src\lib.rs" -Value $libUpdated -Encoding UTF8 -NoNewline
-
-            $issText = Get-Content "installer\MyPassKey.iss" -Raw
-            $issUpdated = [regex]::Replace($issText, '#define MyAppVersion "\d+\.\d+\.\d+"', "#define MyAppVersion `"$nextVersion`"")
-            Set-Content -Path "installer\MyPassKey.iss" -Value $issUpdated -Encoding UTF8 -NoNewline
           }
 
           $markRequired = $forceRequired -or
@@ -177,16 +158,64 @@ jobs:
           Write-Host "Release Plan -> should_release=$shouldRelease, version=v$nextVersion, build=$nextBuild, did_bump=$didBump, mark_required=$markRequired"
           exit 0
 
-      - name: Refresh Cargo.lock workspace version only (no third-party upgrades)
-        if: steps.plan.outputs.did_bump == 'true'
-        run: cargo update --workspace --offline
+  build-windows:
+    name: Verify & Package (Windows x64)
+    needs: plan
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Build optimized release binaries
-        if: steps.plan.outputs.should_release == 'true'
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy (warnings as errors)
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run unit and integration tests
+        run: cargo test
+
+      - name: Apply auto-bumped version for release build
+        if: needs.plan.outputs.did_bump == 'true'
+        shell: pwsh
+        env:
+          REL_VERSION: ${{ needs.plan.outputs.version }}
+          REL_BUILD: ${{ needs.plan.outputs.build }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = $env:REL_VERSION
+          $build = $env:REL_BUILD
+
+          $cargoText = Get-Content "Cargo.toml" -Raw
+          Set-Content -Path "Cargo.toml" -Value ([regex]::Replace($cargoText, '(?m)^version\s*=\s*"\d+\.\d+\.\d+"', "version = `"$ver`"", 1)) -Encoding UTF8 -NoNewline
+
+          $libText = Get-Content "src/lib.rs" -Raw
+          Set-Content -Path "src/lib.rs" -Value ([regex]::Replace($libText, 'pub const APP_BUILD_NUMBER:\s*u32\s*=\s*\d+;', "pub const APP_BUILD_NUMBER: u32 = $build;", 1)) -Encoding UTF8 -NoNewline
+
+          $issText = Get-Content "installer/MyPassKey.iss" -Raw
+          Set-Content -Path "installer/MyPassKey.iss" -Value ([regex]::Replace($issText, '#define MyAppVersion "\d+\.\d+\.\d+"', "#define MyAppVersion `"$ver`"")) -Encoding UTF8 -NoNewline
+
+          foreach ($m in @("browser-extension/manifest.json", "browser-extension/manifest.firefox.json")) {
+            $mt = Get-Content $m -Raw
+            Set-Content -Path $m -Value ([regex]::Replace($mt, '"version":\s*"\d+\.\d+\.\d+"', "`"version`": `"$ver`"", 1)) -Encoding UTF8 -NoNewline
+          }
+
+          cargo update --workspace --offline
+
+      - name: Build optimized Windows release binaries
+        if: needs.plan.outputs.should_release == 'true'
         run: cargo build --release --locked --bins
 
       - name: Ensure Inno Setup 6 is installed
-        if: steps.plan.outputs.should_release == 'true'
+        if: needs.plan.outputs.should_release == 'true'
         shell: pwsh
         run: |
           $isccPaths = @(
@@ -197,19 +226,249 @@ jobs:
             choco install innosetup -y --no-progress
           }
 
-      - name: Package installer, portable ZIP, checksums, and update manifest
-        if: steps.plan.outputs.should_release == 'true'
+      - name: Package Windows Setup Installer & Portable ZIP
+        if: needs.plan.outputs.should_release == 'true'
         shell: pwsh
         env:
-          REL_VERSION: ${{ steps.plan.outputs.version }}
-          REL_BUILD: ${{ steps.plan.outputs.build }}
-          REL_PREV_TAG: ${{ steps.plan.outputs.prev_tag }}
-          REL_MARK_REQUIRED: ${{ steps.plan.outputs.mark_required }}
-          REL_REQUIRED_REASON: ${{ steps.plan.outputs.required_reason }}
+          REL_VERSION: ${{ needs.plan.outputs.version }}
+          REL_BUILD: ${{ needs.plan.outputs.build }}
         run: |
           $pkgParams = @{
-            Version     = $env:REL_VERSION
-            BuildNumber = [int]$env:REL_BUILD
+            Version              = $env:REL_VERSION
+            BuildNumber          = [int]$env:REL_BUILD
+            WindowsArtifactsOnly = $true
+          }
+          & ".\scripts\package-release.ps1" @pkgParams
+
+      - name: Upload Windows release artifacts
+        if: needs.plan.outputs.should_release == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: |
+            dist/MyPassKey-Setup-*-x64.exe
+            dist/MyPassKey-v*-windows-x64.zip
+          if-no-files-found: error
+
+  build-macos:
+    name: Verify & Package (macOS ARM64 + Intel)
+    needs: plan
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (ARM64 + x64 targets)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Clippy (warnings as errors)
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run unit and integration tests
+        run: cargo test
+
+      - name: Apply auto-bumped version for release build
+        if: needs.plan.outputs.did_bump == 'true'
+        shell: pwsh
+        env:
+          REL_VERSION: ${{ needs.plan.outputs.version }}
+          REL_BUILD: ${{ needs.plan.outputs.build }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = $env:REL_VERSION
+          $build = $env:REL_BUILD
+
+          $cargoText = Get-Content "Cargo.toml" -Raw
+          Set-Content -Path "Cargo.toml" -Value ([regex]::Replace($cargoText, '(?m)^version\s*=\s*"\d+\.\d+\.\d+"', "version = `"$ver`"", 1)) -Encoding UTF8 -NoNewline
+
+          $libText = Get-Content "src/lib.rs" -Raw
+          Set-Content -Path "src/lib.rs" -Value ([regex]::Replace($libText, 'pub const APP_BUILD_NUMBER:\s*u32\s*=\s*\d+;', "pub const APP_BUILD_NUMBER: u32 = $build;", 1)) -Encoding UTF8 -NoNewline
+
+          foreach ($m in @("browser-extension/manifest.json", "browser-extension/manifest.firefox.json")) {
+            $mt = Get-Content $m -Raw
+            Set-Content -Path $m -Value ([regex]::Replace($mt, '"version":\s*"\d+\.\d+\.\d+"', "`"version`": `"$ver`"", 1)) -Encoding UTF8 -NoNewline
+          }
+
+          cargo update --workspace --offline
+
+      - name: Build macOS ARM64 (Apple Silicon) release binaries
+        if: needs.plan.outputs.should_release == 'true'
+        run: cargo build --release --locked --target aarch64-apple-darwin --bins
+
+      - name: Build macOS x64 (Intel) release binaries
+        if: needs.plan.outputs.should_release == 'true'
+        run: cargo build --release --locked --target x86_64-apple-darwin --bins
+
+      - name: Package macOS DMG bundles (ARM64 + Intel)
+        if: needs.plan.outputs.should_release == 'true'
+        env:
+          REL_VERSION: ${{ needs.plan.outputs.version }}
+          REL_BUILD: ${{ needs.plan.outputs.build }}
+        run: |
+          bash scripts/package-macos.sh --version "$REL_VERSION" --build "$REL_BUILD" --arch arm64 --bin-dir "target/aarch64-apple-darwin/release"
+          bash scripts/package-macos.sh --version "$REL_VERSION" --build "$REL_BUILD" --arch x64   --bin-dir "target/x86_64-apple-darwin/release"
+
+      - name: Upload macOS release artifacts
+        if: needs.plan.outputs.should_release == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: |
+            dist/MyPassKey-v*-macos-arm64.dmg
+            dist/MyPassKey-v*-macos-x64.dmg
+          if-no-files-found: error
+
+  build-linux:
+    name: Verify & Package (Linux x64)
+    needs: plan
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux GUI dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev \
+            libxkbcommon-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libwayland-dev \
+            libgl1-mesa-dev \
+            pkg-config
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Clippy (warnings as errors)
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run unit and integration tests
+        run: cargo test
+
+      - name: Apply auto-bumped version for release build
+        if: needs.plan.outputs.did_bump == 'true'
+        shell: pwsh
+        env:
+          REL_VERSION: ${{ needs.plan.outputs.version }}
+          REL_BUILD: ${{ needs.plan.outputs.build }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = $env:REL_VERSION
+          $build = $env:REL_BUILD
+
+          $cargoText = Get-Content "Cargo.toml" -Raw
+          Set-Content -Path "Cargo.toml" -Value ([regex]::Replace($cargoText, '(?m)^version\s*=\s*"\d+\.\d+\.\d+"', "version = `"$ver`"", 1)) -Encoding UTF8 -NoNewline
+
+          $libText = Get-Content "src/lib.rs" -Raw
+          Set-Content -Path "src/lib.rs" -Value ([regex]::Replace($libText, 'pub const APP_BUILD_NUMBER:\s*u32\s*=\s*\d+;', "pub const APP_BUILD_NUMBER: u32 = $build;", 1)) -Encoding UTF8 -NoNewline
+
+          foreach ($m in @("browser-extension/manifest.json", "browser-extension/manifest.firefox.json")) {
+            $mt = Get-Content $m -Raw
+            Set-Content -Path $m -Value ([regex]::Replace($mt, '"version":\s*"\d+\.\d+\.\d+"', "`"version`": `"$ver`"", 1)) -Encoding UTF8 -NoNewline
+          }
+
+          cargo update --workspace --offline
+
+      - name: Build optimized Linux release binaries
+        if: needs.plan.outputs.should_release == 'true'
+        run: cargo build --release --locked --bins
+
+      - name: Package Linux tarball (.tar.gz) & Debian package (.deb)
+        if: needs.plan.outputs.should_release == 'true'
+        env:
+          REL_VERSION: ${{ needs.plan.outputs.version }}
+          REL_BUILD: ${{ needs.plan.outputs.build }}
+        run: |
+          bash scripts/package-linux.sh --version "$REL_VERSION" --build "$REL_BUILD" --bin-dir "target/release"
+
+      - name: Upload Linux release artifacts
+        if: needs.plan.outputs.should_release == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: |
+            dist/MyPassKey-v*-linux-x64.tar.gz
+            dist/MyPassKey-*-amd64.deb
+          if-no-files-found: error
+
+  publish:
+    name: Finalize Checksums, Update Manifest & Publish GitHub Release
+    needs: [plan, build-windows, build-macos, build-linux]
+    if: needs.plan.outputs.should_release == 'true'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository (full history & tags)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Download all platform artifacts into dist/
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Apply auto-bumped version metadata (if auto-bumped)
+        if: needs.plan.outputs.did_bump == 'true'
+        shell: pwsh
+        env:
+          REL_VERSION: ${{ needs.plan.outputs.version }}
+          REL_BUILD: ${{ needs.plan.outputs.build }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = $env:REL_VERSION
+          $build = $env:REL_BUILD
+
+          $cargoText = Get-Content "Cargo.toml" -Raw
+          Set-Content -Path "Cargo.toml" -Value ([regex]::Replace($cargoText, '(?m)^version\s*=\s*"\d+\.\d+\.\d+"', "version = `"$ver`"", 1)) -Encoding UTF8 -NoNewline
+
+          $libText = Get-Content "src/lib.rs" -Raw
+          Set-Content -Path "src/lib.rs" -Value ([regex]::Replace($libText, 'pub const APP_BUILD_NUMBER:\s*u32\s*=\s*\d+;', "pub const APP_BUILD_NUMBER: u32 = $build;", 1)) -Encoding UTF8 -NoNewline
+
+          $issText = Get-Content "installer/MyPassKey.iss" -Raw
+          Set-Content -Path "installer/MyPassKey.iss" -Value ([regex]::Replace($issText, '#define MyAppVersion "\d+\.\d+\.\d+"', "#define MyAppVersion `"$ver`"")) -Encoding UTF8 -NoNewline
+
+          foreach ($m in @("browser-extension/manifest.json", "browser-extension/manifest.firefox.json")) {
+            $mt = Get-Content $m -Raw
+            Set-Content -Path $m -Value ([regex]::Replace($mt, '"version":\s*"\d+\.\d+\.\d+"', "`"version`": `"$ver`"", 1)) -Encoding UTF8 -NoNewline
+          }
+
+          cargo update --workspace --offline
+
+      - name: Generate unified SHA256SUMS.txt, docs/update.json, release notes & docs/index.html
+        shell: pwsh
+        env:
+          REL_VERSION: ${{ needs.plan.outputs.version }}
+          REL_BUILD: ${{ needs.plan.outputs.build }}
+          REL_PREV_TAG: ${{ needs.plan.outputs.prev_tag }}
+          REL_MARK_REQUIRED: ${{ needs.plan.outputs.mark_required }}
+          REL_REQUIRED_REASON: ${{ needs.plan.outputs.required_reason }}
+        run: |
+          $pkgParams = @{
+            Version         = $env:REL_VERSION
+            BuildNumber     = [int]$env:REL_BUILD
+            FinalizeRelease = $true
           }
           if ($env:REL_PREV_TAG -ne "") {
             $pkgParams.PreviousTag = $env:REL_PREV_TAG
@@ -222,16 +481,14 @@ jobs:
           }
           & ".\scripts\package-release.ps1" @pkgParams
 
-      - name: Verify docs/update.json against packaged build
-        if: steps.plan.outputs.should_release == 'true'
+      - name: Verify docs/update.json against release version and build
         run: cargo test --test vault_lifecycle updater_required_build_gate_and_settings_backward_compatibility
 
       - name: Commit release metadata and push tag
-        if: steps.plan.outputs.should_release == 'true'
         shell: pwsh
         env:
-          REL_VERSION: ${{ steps.plan.outputs.version }}
-          REL_BUILD: ${{ steps.plan.outputs.build }}
+          REL_VERSION: ${{ needs.plan.outputs.version }}
+          REL_BUILD: ${{ needs.plan.outputs.build }}
         run: |
           $ErrorActionPreference = "Stop"
           $ver = $env:REL_VERSION
@@ -241,7 +498,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add Cargo.toml Cargo.lock src/lib.rs installer/MyPassKey.iss docs/update.json docs/index.html "docs/RELEASE_NOTES_$tag.md"
+          git add Cargo.toml Cargo.lock src/lib.rs installer/MyPassKey.iss browser-extension/manifest.json browser-extension/manifest.firefox.json docs/update.json docs/index.html "docs/RELEASE_NOTES_$tag.md"
           $staged = git diff --cached --name-only
           if ($staged) {
             git commit -m "chore(release): publish $tag (build $build) [skip ci]"
@@ -251,24 +508,30 @@ jobs:
           git tag -a $tag -m "MyPassKey $tag (Build $build)"
           git push origin $tag
 
-      - name: Publish public GitHub Release
-        if: steps.plan.outputs.should_release == 'true'
+      - name: Publish public GitHub Release (Windows, macOS & Linux)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REL_VERSION: ${{ steps.plan.outputs.version }}
-          REL_BUILD: ${{ steps.plan.outputs.build }}
+          REL_VERSION: ${{ needs.plan.outputs.version }}
+          REL_BUILD: ${{ needs.plan.outputs.build }}
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $ver = $env:REL_VERSION
           $build = $env:REL_BUILD
           $tag = "v$ver"
-          $setup = "dist\MyPassKey-Setup-$ver-x64.exe"
-          $zip = "dist\MyPassKey-v$ver-windows-x64.zip"
-          $sums = "dist\SHA256SUMS.txt"
           $notes = "docs\RELEASE_NOTES_$tag.md"
 
-          gh release create $tag $setup $zip $sums `
+          $assets = @(
+            "dist\MyPassKey-Setup-$ver-x64.exe",
+            "dist\MyPassKey-v$ver-windows-x64.zip",
+            "dist\MyPassKey-v$ver-macos-arm64.dmg",
+            "dist\MyPassKey-v$ver-macos-x64.dmg",
+            "dist\MyPassKey-v$ver-linux-x64.tar.gz",
+            "dist\MyPassKey-$ver-amd64.deb",
+            "dist\SHA256SUMS.txt"
+          )
+
+          gh release create $tag @assets `
             --title "MyPassKey $tag (Build $build)" `
             --notes-file $notes `
             --latest

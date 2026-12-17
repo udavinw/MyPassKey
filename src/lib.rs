@@ -16,8 +16,8 @@ pub mod updater;
 mod wordlist;
 
 /// Monotonic application build number used alongside `CARGO_PKG_VERSION` for update and
-/// mandatory minimum-build checks (`v1.0.0` = 1, `v1.1.0` = 2).
-pub const APP_BUILD_NUMBER: u32 = 2;
+/// mandatory minimum-build checks (`v1.0.0` = 1, `v1.1.0` = 2, `v1.2.0` = 3).
+pub const APP_BUILD_NUMBER: u32 = 3;
 
 /// Developer / copyright attribution constants.
 pub const APP_AUTHOR: &str = "Udavin Wijesundara";

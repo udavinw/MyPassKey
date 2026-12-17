@@ -84,6 +84,12 @@ pub struct UpdateManifest {
     #[serde(default)]
     pub portable_url: Option<String>,
     #[serde(default)]
+    pub macos_arm64_url: Option<String>,
+    #[serde(default)]
+    pub macos_x64_url: Option<String>,
+    #[serde(default)]
+    pub linux_x64_url: Option<String>,
+    #[serde(default)]
     pub installer_sha256: Option<String>,
     #[serde(default)]
     pub highlights: Vec<String>,
@@ -223,6 +229,36 @@ fn sanitize_url(url: Option<&str>, fallback: &str) -> String {
     }
 }
 
+fn select_platform_download_url(manifest: &UpdateManifest) -> Option<&str> {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        manifest
+            .macos_arm64_url
+            .as_deref()
+            .or(manifest.macos_x64_url.as_deref())
+    }
+    #[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
+    {
+        manifest
+            .macos_x64_url
+            .as_deref()
+            .or(manifest.macos_arm64_url.as_deref())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        manifest.linux_x64_url.as_deref()
+    }
+    #[cfg(windows)]
+    {
+        manifest.download_url.as_deref()
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        let _ = manifest;
+        None
+    }
+}
+
 /// Evaluates an [`UpdateManifest`] against the running `current_version` and `current_build`.
 pub fn evaluate_manifest(
     manifest: &UpdateManifest,
@@ -256,7 +292,7 @@ pub fn evaluate_manifest(
     }
 
     let release_notes_url = sanitize_url(manifest.release_notes_url.as_deref(), RELEASES_PAGE_URL);
-    let download_url = sanitize_url(manifest.download_url.as_deref(), &release_notes_url);
+    let download_url = sanitize_url(select_platform_download_url(manifest), &release_notes_url);
     let portable_url = manifest
         .portable_url
         .as_deref()
@@ -319,6 +355,9 @@ pub fn evaluate_persisted_floor(
         release_notes_url: Some(floor.release_notes_url.clone()),
         download_url: Some(floor.download_url.clone()),
         portable_url: None,
+        macos_arm64_url: Some(floor.download_url.clone()),
+        macos_x64_url: Some(floor.download_url.clone()),
+        linux_x64_url: Some(floor.download_url.clone()),
         installer_sha256: None,
         highlights: floor.highlights.clone(),
     };
@@ -366,10 +405,24 @@ pub fn parse_github_release_manifest(body_json: &str) -> Result<UpdateManifest, 
 
     let mut download_url: Option<String> = None;
     let mut portable_url: Option<String> = None;
+    let mut macos_arm64_url: Option<String> = None;
+    let mut macos_x64_url: Option<String> = None;
+    let mut linux_x64_url: Option<String> = None;
     for asset in &gh.assets {
         let lower = asset.name.to_ascii_lowercase();
         if lower.ends_with(".exe") && download_url.is_none() {
             download_url = Some(asset.browser_download_url.clone());
+        } else if lower.contains("windows") && lower.ends_with(".zip") && portable_url.is_none() {
+            portable_url = Some(asset.browser_download_url.clone());
+        } else if lower.contains("macos") && lower.contains("arm64") && macos_arm64_url.is_none() {
+            macos_arm64_url = Some(asset.browser_download_url.clone());
+        } else if lower.contains("macos") && lower.contains("x64") && macos_x64_url.is_none() {
+            macos_x64_url = Some(asset.browser_download_url.clone());
+        } else if lower.contains("linux")
+            && (lower.ends_with(".tar.gz") || lower.ends_with(".deb"))
+            && linux_x64_url.is_none()
+        {
+            linux_x64_url = Some(asset.browser_download_url.clone());
         } else if lower.ends_with(".zip") && portable_url.is_none() {
             portable_url = Some(asset.browser_download_url.clone());
         }
@@ -413,6 +466,9 @@ pub fn parse_github_release_manifest(body_json: &str) -> Result<UpdateManifest, 
         release_notes_url: Some(gh.html_url),
         download_url,
         portable_url,
+        macos_arm64_url,
+        macos_x64_url,
+        linux_x64_url,
         installer_sha256: None,
         highlights,
     })
@@ -552,6 +608,18 @@ mod tests {
                     .to_owned(),
             ),
             portable_url: None,
+            macos_arm64_url: Some(
+                "https://github.com/udavinw/MyPassKey/releases/download/v1.2.0/MyPassKey-v1.2.0-macos-arm64.dmg"
+                    .to_owned(),
+            ),
+            macos_x64_url: Some(
+                "https://github.com/udavinw/MyPassKey/releases/download/v1.2.0/MyPassKey-v1.2.0-macos-x64.dmg"
+                    .to_owned(),
+            ),
+            linux_x64_url: Some(
+                "https://github.com/udavinw/MyPassKey/releases/download/v1.2.0/MyPassKey-v1.2.0-linux-x64.tar.gz"
+                    .to_owned(),
+            ),
             installer_sha256: Some("abc123".to_owned()),
             highlights: vec!["Feature A".to_owned()],
         }
@@ -671,6 +739,9 @@ mod tests {
         let mut untrusted = sample_manifest();
         untrusted.download_url = Some("https://evil.example/dropper.exe".to_owned());
         untrusted.portable_url = Some("https://evil.example/dropper.zip".to_owned());
+        untrusted.macos_arm64_url = Some("https://evil.example/dropper.dmg".to_owned());
+        untrusted.macos_x64_url = Some("https://evil.example/dropper.dmg".to_owned());
+        untrusted.linux_x64_url = Some("https://evil.example/dropper.tar.gz".to_owned());
         let outcome = evaluate_manifest(&untrusted, "1.1.0", 2).unwrap();
         let info = match outcome {
             UpdateCheckOutcome::UpdateAvailable(i) => i,

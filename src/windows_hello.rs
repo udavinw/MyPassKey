@@ -30,6 +30,7 @@ const UNSEALED_PAYLOAD_LEN: usize = KEY_LEN + SALT_LEN;
 
 /// Availability of Windows Hello on this machine and user account.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub enum HelloAvailability {
     /// Windows Hello (Face, Fingerprint, or PIN) is configured and ready.
     Available,
@@ -81,6 +82,7 @@ impl HelloAvailability {
 
 /// Errors produced during Windows Hello verification, enrollment, or quick unlock.
 #[derive(Debug)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub enum HelloError {
     NotAvailable(HelloAvailability),
     Canceled,

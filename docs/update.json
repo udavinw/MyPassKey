@@ -1,21 +1,22 @@
 {
-  "schema_version": 1,
-  "latest_version": "1.1.0",
-  "latest_build": 2,
-  "min_required_version": "1.1.0",
-  "min_required_build": 2,
-  "required_reason": "MyPassKey v1.1.0 (Build 2) introduces critical OS session lock, screen-capture protection, memory hygiene, and security upgrades. Please update to continue using MyPassKey.",
-  "release_date": "2026-12-17",
-  "release_notes_url": "https://github.com/udavinw/MyPassKey/releases/tag/v1.1.0",
-  "download_url": "https://github.com/udavinw/MyPassKey/releases/download/v1.1.0/MyPassKey-Setup-1.1.0-x64.exe",
-  "portable_url": "https://github.com/udavinw/MyPassKey/releases/download/v1.1.0/MyPassKey-v1.1.0-windows-x64.zip",
-  "installer_sha256": "960c0fa8d2ed34da1446b066365c751a0dbcda6a000e3fb825c5ee46120fd351",
-  "highlights": [
-    "Windows Hello Quick Unlock, OS Session Lock (Win+L / Sleep / Minimize) & Screen-Capture Protection",
-    "System Tray Minimize & Global Quick-Search Hotkey (Ctrl+Shift+Space)",
-    "Browser Extension (Chrome, Edge & Firefox) via Native Messaging with Autofill & Save Prompts",
-    "Password History, Diceware Passphrases, Multi-Type Items (Notes, Cards, Wi-Fi, API/SSH), Tags & Custom Fields",
-    "Smarter zxcvbn-Style Strength Analysis, Stale Alerts, Opt-In HIBP Breach Check, Bulk Actions & Duplicate Detection",
-    "Automatic Update Checker with Mandatory Security Build Gate"
-  ]
+    "schema_version": 1,
+    "latest_version": "1.2.0",
+    "latest_build": 3,
+    "min_required_version": "1.1.0",
+    "min_required_build": 2,
+    "required_reason": "MyPassKey v1.1.0 (Build 2) and newer include critical OS session lock, screen-capture protection, memory hygiene, and security upgrades. Please update to continue using MyPassKey.",
+    "release_date": "2026-12-17",
+    "release_notes_url": "https://github.com/udavinw/MyPassKey/releases/tag/v1.2.0",
+    "download_url": "https://github.com/udavinw/MyPassKey/releases/download/v1.2.0/MyPassKey-Setup-1.2.0-x64.exe",
+    "portable_url": "https://github.com/udavinw/MyPassKey/releases/download/v1.2.0/MyPassKey-v1.2.0-windows-x64.zip",
+    "macos_arm64_url": "https://github.com/udavinw/MyPassKey/releases/download/v1.2.0/MyPassKey-v1.2.0-macos-arm64.dmg",
+    "macos_x64_url": "https://github.com/udavinw/MyPassKey/releases/download/v1.2.0/MyPassKey-v1.2.0-macos-x64.dmg",
+    "linux_x64_url": "https://github.com/udavinw/MyPassKey/releases/download/v1.2.0/MyPassKey-v1.2.0-linux-x64.tar.gz",
+    "installer_sha256": "",
+    "highlights": [
+        "Native macOS (Apple Silicon ARM64 & Intel x64 .dmg) and Linux x64 (.deb & .tar.gz) releases",
+        "Native macOS & Linux browser detection and per-user Chrome/Edge/Firefox Native Messaging registration",
+        "Security audit hardening: strict http(s) URL launch protection, Windows Clipboard History exclusion, Firefox extension fix, and concurrent bridge handling",
+        "Cross-platform automatic update checker with platform-aware downloads and mandatory security build gate"
+    ]
 }

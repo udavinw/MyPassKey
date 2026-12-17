@@ -256,19 +256,68 @@ pub fn find_browser_executable(choice: &BrowserChoice) -> Option<PathBuf> {
         candidates.into_iter().find(|p| p.is_file())
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
-        let bin = match choice {
-            BrowserChoice::Chrome => "google-chrome",
-            BrowserChoice::Edge => "microsoft-edge",
-            BrowserChoice::Firefox => "firefox",
-            BrowserChoice::Brave => "brave-browser",
-            BrowserChoice::Opera => "opera",
-            BrowserChoice::Vivaldi => "vivaldi",
-            BrowserChoice::Custom(p) => return Some(PathBuf::from(p)),
-            BrowserChoice::SystemDefault => return None,
+        let home = std::env::var("HOME").unwrap_or_default();
+        let candidates: Vec<PathBuf> = match choice {
+            BrowserChoice::Chrome => vec![
+                PathBuf::from("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+                PathBuf::from(&home)
+                    .join("Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+            ],
+            BrowserChoice::Edge => vec![
+                PathBuf::from("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+                PathBuf::from(&home)
+                    .join("Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+            ],
+            BrowserChoice::Firefox => vec![
+                PathBuf::from("/Applications/Firefox.app/Contents/MacOS/firefox"),
+                PathBuf::from(&home).join("Applications/Firefox.app/Contents/MacOS/firefox"),
+            ],
+            BrowserChoice::Brave => vec![
+                PathBuf::from("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"),
+                PathBuf::from(&home)
+                    .join("Applications/Brave Browser.app/Contents/MacOS/Brave Browser"),
+            ],
+            BrowserChoice::Opera => vec![
+                PathBuf::from("/Applications/Opera.app/Contents/MacOS/Opera"),
+                PathBuf::from(&home).join("Applications/Opera.app/Contents/MacOS/Opera"),
+            ],
+            BrowserChoice::Vivaldi => vec![
+                PathBuf::from("/Applications/Vivaldi.app/Contents/MacOS/Vivaldi"),
+                PathBuf::from(&home).join("Applications/Vivaldi.app/Contents/MacOS/Vivaldi"),
+            ],
+            BrowserChoice::Custom(p) => vec![PathBuf::from(p.trim().trim_matches('"'))],
+            BrowserChoice::SystemDefault => vec![],
         };
-        Some(PathBuf::from(bin))
+        candidates.into_iter().find(|p| p.is_file())
+    }
+
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        if let BrowserChoice::Custom(p) = choice {
+            let candidate = PathBuf::from(p.trim().trim_matches('"'));
+            return candidate.is_file().then_some(candidate);
+        }
+        let bins: &[&str] = match choice {
+            BrowserChoice::Chrome => &["google-chrome", "google-chrome-stable", "chromium"],
+            BrowserChoice::Edge => &["microsoft-edge", "microsoft-edge-stable"],
+            BrowserChoice::Firefox => &["firefox"],
+            BrowserChoice::Brave => &["brave-browser", "brave"],
+            BrowserChoice::Opera => &["opera"],
+            BrowserChoice::Vivaldi => &["vivaldi", "vivaldi-stable"],
+            BrowserChoice::Custom(_) | BrowserChoice::SystemDefault => return None,
+        };
+        let path_var = std::env::var_os("PATH")?;
+        for dir in std::env::split_paths(&path_var) {
+            for bin in bins {
+                let candidate = dir.join(bin);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
     }
 }
 
