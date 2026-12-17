@@ -3,9 +3,9 @@
 <!-- min-required-build: 2 -->
 <!-- required-reason: MyPassKey v1.1.0 (Build 2) introduces critical OS session lock, screen-capture protection, and security hygiene upgrades. Please update to continue using MyPassKey. -->
 
-# MyPassKey v1.1.0 (Build 2) — Security, Productivity & Browser Extension Release (Windows x64)
+# MyPassKey v1.1.0 (Build 2) â€” Security, Productivity & Browser Extension Release (Windows x64)
 
-A major release of **MyPassKey**, the fast, local-first encrypted desktop password manager written in pure Rust — 100% backward-compatible with `v1.0.0` `.mpk` vaults and `.mpkbackup` archives.
+A major release of **MyPassKey**, the fast, local-first encrypted desktop password manager written in pure Rust â€” 100% backward-compatible with `v1.0.0` `.mpk` vaults and `.mpkbackup` archives.
 
 ## Downloads
 - **Windows Setup Installer (Recommended)**: `MyPassKey-Setup-1.1.0-x64.exe` (`4.19 MB`)
@@ -25,8 +25,8 @@ A major release of **MyPassKey**, the fast, local-first encrypted desktop passwo
 
 ## SHA-256 Checksums
 ```text
-2a667ed972f4e3bd9131f6d126551ead4c9ef90c9a3003b1bfc2cdba1cffec3a  MyPassKey-Setup-1.1.0-x64.exe
-a6335c1936e1b52821ca41e0afd61b98cc474e5597d12d51b8cc2b44a27072ed  MyPassKey-v1.1.0-windows-x64.zip
+4863e3b6554538d277be66de6241bb6fe39981dbc06fa572532f1b018a01c1c6  MyPassKey-Setup-1.1.0-x64.exe
+d4454e4ffb559947dc03c2c0f67ff25ce5af180bed29230dacf25506bbbf8e1f  MyPassKey-v1.1.0-windows-x64.zip
 2140124d883db7406b680b96ff04867a34988f4885098adbef430ac4615617f4  MyPassKey-v1.1.0-windows-x64/MyPassKey.exe
 2f6e98e3a5e551d729d4dda0816dfb75eb0c7f02bddbccf40fc7241449e81605  MyPassKey-v1.1.0-windows-x64/mypasskey-native-host.exe
 ```
@@ -37,4 +37,4 @@ Get-FileHash .\MyPassKey-Setup-1.1.0-x64.exe -Algorithm SHA256
 ```
 
 ---
-Copyright © 2026 Developed by **Udavin Wijesundara** — [udavinwijesundara.com](https://udavinwijesundara.com)
+Copyright Â© 2026 Developed by **Udavin Wijesundara** â€” [udavinwijesundara.com](https://udavinwijesundara.com)

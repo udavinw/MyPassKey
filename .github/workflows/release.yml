@@ -1,0 +1,251 @@
+name: Auto Build & Public Release
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "README.md"
+      - "AGENTS.md"
+      - "FUTURE_FEATURES.md"
+      - "docs/RELEASE_NOTES_*.md"
+      - "docs/update.json"
+      - "docs/index.html"
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump when current Cargo.toml version is already tagged (auto, patch, minor, major)"
+        type: choice
+        default: "auto"
+        options:
+          - auto
+          - patch
+          - minor
+          - major
+      force_required:
+        description: "Mark this release as a mandatory required build (blocks older installs)"
+        type: boolean
+        default: false
+      required_reason:
+        description: "Reason shown on the mandatory update gate (optional)"
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    name: Verify, Package & Publish Windows x64 Release
+    runs-on: windows-latest
+    if: github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message, 'chore(release):')
+    steps:
+      - name: Checkout repository (full history & tags)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy (warnings as errors)
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run unit and integration tests
+        run: cargo test
+
+      - name: Determine release version, build number, and required-build policy
+        id: plan
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $cargoText = Get-Content "Cargo.toml" -Raw
+          if ($cargoText -notmatch '(?m)^version\s*=\s*"(\d+)\.(\d+)\.(\d+)"') {
+            throw "Could not parse package version from Cargo.toml"
+          }
+          $major = [int]$Matches[1]
+          $minor = [int]$Matches[2]
+          $patch = [int]$Matches[3]
+          $currentVersion = "$major.$minor.$patch"
+
+          $libText = Get-Content "src\lib.rs" -Raw
+          if ($libText -notmatch 'pub const APP_BUILD_NUMBER:\s*u32\s*=\s*(\d+);') {
+            throw "Could not parse APP_BUILD_NUMBER from src/lib.rs"
+          }
+          $currentBuild = [int]$Matches[1]
+
+          $commitMsg = (& git log -1 --pretty=%B).Trim()
+          $commitSubject = (& git log -1 --pretty=%s).Trim()
+          $prevTag = (& git describe --tags --abbrev=0 2>$null)
+          if ($LASTEXITCODE -ne 0) { $prevTag = "" }
+
+          $tagExists = $false
+          & git rev-parse -q --verify "refs/tags/v$currentVersion" *> $null
+          if ($LASTEXITCODE -eq 0) { $tagExists = $true }
+
+          $isManual = "${{ github.event_name }}" -eq "workflow_dispatch"
+          $manualBump = "${{ inputs.bump }}"
+          $forceRequired = "${{ inputs.force_required }}" -eq "true"
+          $manualReason = "${{ inputs.required_reason }}"
+
+          $skipByCommit = (-not $isManual) -and (
+            $commitMsg -match '\[no-release\]' -or
+            $commitSubject -match '^(docs|chore|ci|test|style)(\([^)]+\))?:'
+          )
+
+          $shouldRelease = $false
+          $didBump = $false
+          $nextVersion = $currentVersion
+          $nextBuild = $currentBuild
+
+          if (-not $tagExists) {
+            # Explicit version already set in Cargo.toml (not yet tagged) -> publish it directly.
+            $shouldRelease = $true
+          } elseif (-not $skipByCommit) {
+            # Auto-bump version and monotonic build number based on Conventional Commits or manual input.
+            $shouldRelease = $true
+            $didBump = $true
+            $bumpKind = "patch"
+            if ($isManual -and $manualBump -in @("major", "minor", "patch")) {
+              $bumpKind = $manualBump
+            } elseif ($commitSubject -match '^[a-z]+(\([^)]+\))?!:' -or $commitMsg -match '(?m)^BREAKING CHANGE:') {
+              $bumpKind = "major"
+            } elseif ($commitSubject -match '^feat(\([^)]+\))?:') {
+              $bumpKind = "minor"
+            }
+
+            switch ($bumpKind) {
+              "major" { $major += 1; $minor = 0; $patch = 0 }
+              "minor" { $minor += 1; $patch = 0 }
+              default { $patch += 1 }
+            }
+            $nextVersion = "$major.$minor.$patch"
+            $nextBuild = $currentBuild + 1
+
+            $cargoUpdated = [regex]::Replace($cargoText, '(?m)^version\s*=\s*"\d+\.\d+\.\d+"', "version = `"$nextVersion`"", 1)
+            Set-Content -Path "Cargo.toml" -Value $cargoUpdated -Encoding UTF8 -NoNewline
+
+            $libUpdated = [regex]::Replace($libText, 'pub const APP_BUILD_NUMBER:\s*u32\s*=\s*\d+;', "pub const APP_BUILD_NUMBER: u32 = $nextBuild;", 1)
+            Set-Content -Path "src\lib.rs" -Value $libUpdated -Encoding UTF8 -NoNewline
+
+            $issText = Get-Content "installer\MyPassKey.iss" -Raw
+            $issUpdated = [regex]::Replace($issText, '#define MyAppVersion "\d+\.\d+\.\d+"', "#define MyAppVersion `"$nextVersion`"")
+            Set-Content -Path "installer\MyPassKey.iss" -Value $issUpdated -Encoding UTF8 -NoNewline
+          }
+
+          $markRequired = $forceRequired -or
+            ($commitMsg -match '\[required-update\]') -or
+            ($commitMsg -match '(?m)^BREAKING CHANGE:') -or
+            ($commitSubject -match '^(security|[a-z]+(\([^)]+\))?!):')
+
+          Write-Output "should_release=$($shouldRelease.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Output "did_bump=$($didBump.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Output "version=$nextVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Output "build=$nextBuild" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Output "prev_tag=$prevTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Output "mark_required=$($markRequired.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Output "required_reason=$manualReason" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+          Write-Host "Release Plan -> should_release=$shouldRelease, version=v$nextVersion, build=$nextBuild, did_bump=$didBump, mark_required=$markRequired"
+
+      - name: Refresh Cargo.lock after auto-bump
+        if: steps.plan.outputs.did_bump == 'true'
+        run: cargo generate-lockfile
+
+      - name: Build optimized release binaries
+        if: steps.plan.outputs.should_release == 'true'
+        run: cargo build --release --bins
+
+      - name: Ensure Inno Setup 6 is installed
+        if: steps.plan.outputs.should_release == 'true'
+        shell: pwsh
+        run: |
+          $isccPaths = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe"
+          )
+          if (-not ($isccPaths | Where-Object { Test-Path $_ })) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Package installer, portable ZIP, checksums, and update manifest
+        if: steps.plan.outputs.should_release == 'true'
+        shell: pwsh
+        run: |
+          $argsList = @(
+            "-Version", "${{ steps.plan.outputs.version }}",
+            "-BuildNumber", "${{ steps.plan.outputs.build }}"
+          )
+          if ("${{ steps.plan.outputs.prev_tag }}" -ne "") {
+            $argsList += @("-PreviousTag", "${{ steps.plan.outputs.prev_tag }}")
+          }
+          if ("${{ steps.plan.outputs.mark_required }}" -eq "true") {
+            $argsList += "-MarkRequired"
+          }
+          if ("${{ steps.plan.outputs.required_reason }}" -ne "") {
+            $argsList += @("-RequiredReason", "${{ steps.plan.outputs.required_reason }}")
+          }
+          & ".\scripts\package-release.ps1" @argsList
+
+      - name: Verify docs/update.json against packaged build
+        if: steps.plan.outputs.should_release == 'true'
+        run: cargo test --test vault_lifecycle updater_required_build_gate_and_settings_backward_compatibility
+
+      - name: Commit release metadata and push tag
+        if: steps.plan.outputs.should_release == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = "${{ steps.plan.outputs.version }}"
+          $build = "${{ steps.plan.outputs.build }}"
+          $tag = "v$ver"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add Cargo.toml Cargo.lock src/lib.rs installer/MyPassKey.iss docs/update.json docs/index.html "docs/RELEASE_NOTES_$tag.md"
+          $staged = git diff --cached --name-only
+          if ($staged) {
+            git commit -m "chore(release): publish $tag (build $build) [skip ci]"
+            git push origin HEAD:main
+          }
+
+          git tag -a $tag -m "MyPassKey $tag (Build $build)"
+          git push origin $tag
+
+      - name: Publish public GitHub Release
+        if: steps.plan.outputs.should_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = "${{ steps.plan.outputs.version }}"
+          $build = "${{ steps.plan.outputs.build }}"
+          $tag = "v$ver"
+          $setup = "dist\MyPassKey-Setup-$ver-x64.exe"
+          $zip = "dist\MyPassKey-v$ver-windows-x64.zip"
+          $sums = "dist\SHA256SUMS.txt"
+          $notes = "docs\RELEASE_NOTES_$tag.md"
+
+          gh release create $tag $setup $zip $sums `
+            --title "MyPassKey $tag (Build $build)" `
+            --notes-file $notes `
+            --latest

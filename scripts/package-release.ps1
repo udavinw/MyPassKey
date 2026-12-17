@@ -1,0 +1,311 @@
+﻿<#
+.SYNOPSIS
+    Packages MyPassKey Windows x64 Portable ZIP, Inno Setup Installer, SHA256SUMS.txt,
+    docs/update.json, docs/RELEASE_NOTES_v<Version>.md, and docs/index.html.
+.DESCRIPTION
+    Used both by GitHub Actions (.github/workflows/release.yml) and for local releases.
+    Requires `target/release/mypasskey.exe` and `target/release/mypasskey-native-host.exe`
+    to already be compiled (`cargo build --release --bins`).
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$Version,
+
+    [Parameter(Mandatory = $true)]
+    [int]$BuildNumber,
+
+    [switch]$MarkRequired,
+
+    [string]$RequiredReason = "",
+
+    [string]$PreviousTag = ""
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+function Write-Utf8NoBom([string]$Path, [string]$Content) {
+    [System.IO.File]::WriteAllText($Path, $Content, $utf8NoBom)
+}
+
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+Set-Location $repoRoot
+
+$mainExe = Join-Path $repoRoot "target\release\mypasskey.exe"
+$hostExe = Join-Path $repoRoot "target\release\mypasskey-native-host.exe"
+if (-not (Test-Path $mainExe)) { throw "Missing release binary: $mainExe" }
+if (-not (Test-Path $hostExe)) { throw "Missing native host binary: $hostExe" }
+
+$distDir = Join-Path $repoRoot "dist"
+$portableName = "MyPassKey-v$Version-windows-x64"
+$portableDir = Join-Path $distDir $portableName
+$zipPath = Join-Path $distDir "$portableName.zip"
+$setupPath = Join-Path $distDir "MyPassKey-Setup-$Version-x64.exe"
+$sumsPath = Join-Path $distDir "SHA256SUMS.txt"
+
+New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
+
+Copy-Item $mainExe (Join-Path $portableDir "MyPassKey.exe") -Force
+Copy-Item $hostExe (Join-Path $portableDir "mypasskey-native-host.exe") -Force
+
+$extDest = Join-Path $portableDir "browser-extension"
+if (Test-Path $extDest) { Remove-Item $extDest -Recurse -Force }
+Copy-Item (Join-Path $repoRoot "browser-extension") $extDest -Recurse -Force
+
+$quickStartPath = Join-Path $portableDir "QUICK_START.txt"
+$quickStartContent = @"
+MyPassKey v$Version (Build $BuildNumber) — Encrypted Password Manager (Windows x64)
+=====================================================================
+Copyright © 2026 Developed by Udavin Wijesundara
+Website: https://udavinwijesundara.com
+
+GETTING STARTED
+---------------
+1. Run MyPassKey-Setup-$Version-x64.exe (or extract the portable ZIP anywhere).
+2. Launch MyPassKey.exe — zero runtime dependencies required.
+3. On first launch:
+   - Optionally choose a custom encrypted vault (.mpk) location or open an existing vault.
+   - Enter and confirm a strong Master Password, then click "Create Vault".
+   (Important: Your Master Password cannot be recovered if forgotten.)
+
+QUICK CONTROLS & SHORTCUTS
+--------------------------
+- Ctrl + Shift + Space     : Summon global Quick-Search & Copy overlay from any app
+- Double-click User Name   : Copy username / identifier to clipboard
+- Double-click Password    : Copy password / secret (auto-clears after 30s)
+- Double-click URL         : Open website in your selected browser
+- Double-click Title/Notes : Open record details popup
+- Ctrl + K                 : Focus global search across all records
+- Ctrl + N                 : Add new item
+- Ctrl + A / Ctrl+Click / Shift+Click : Multi-select items for bulk actions
+- Ctrl + L                 : Lock vault immediately
+
+BROWSER EXTENSION SETUP
+-----------------------
+- Keep mypasskey-native-host.exe next to MyPassKey.exe.
+- Load the bundled browser-extension\ folder in Chrome, Edge, or Firefox (see browser-extension\README.md).
+- Open MyPassKey → Settings → Browser extension and click "Register for Chrome, Edge & Firefox".
+
+SECURITY SUMMARY
+----------------
+- Key Derivation : App-bound Argon2id (RFC 9106, 64 MiB, 3 iterations, 1 lane)
+- Encryption     : AES-256-GCM AEAD with authenticated headers & fresh nonces
+- Privacy        : Local-first encrypted storage, zero telemetry, automatic RAM & clipboard hygiene
+- Updates        : Automatic HTTPS update checker with mandatory security build gate (Settings → Updates)
+"@
+Write-Utf8NoBom $quickStartPath $quickStartContent
+
+if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+Compress-Archive -Path $portableDir -DestinationPath $zipPath -CompressionLevel Optimal
+
+# Locate Inno Setup 6 compiler
+$isccCandidates = @(
+    (Get-Command "ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+    (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"),
+    "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+    "C:\Program Files\Inno Setup 6\ISCC.exe"
+) | Where-Object { $_ -and (Test-Path $_) }
+
+$iscc = $isccCandidates | Select-Object -First 1
+if (-not $iscc) {
+    throw "Inno Setup 6 (ISCC.exe) not found. Install Inno Setup 6 before running package-release.ps1."
+}
+
+$isccOk = $false
+for ($attempt = 1; $attempt -le 3; $attempt++) {
+    & $iscc "/DMyAppVersion=$Version" (Join-Path $repoRoot "installer\MyPassKey.iss")
+    if ($LASTEXITCODE -eq 0 -and (Test-Path $setupPath)) {
+        $isccOk = $true
+        break
+    }
+    if ($attempt -lt 3) {
+        Write-Warning "ISCC.exe attempt $attempt failed (exit $LASTEXITCODE); retrying in 2s (transient AV lock)..."
+        Start-Sleep -Seconds 2
+    }
+}
+if (-not $isccOk) {
+    throw "ISCC.exe failed after 3 attempts (last exit code $LASTEXITCODE)"
+}
+
+function Get-LowerSha256([string]$Path) {
+    return (Get-FileHash -Path $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+$setupHash = Get-LowerSha256 $setupPath
+$zipHash = Get-LowerSha256 $zipPath
+$exeHash = Get-LowerSha256 (Join-Path $portableDir "MyPassKey.exe")
+$hostHash = Get-LowerSha256 (Join-Path $portableDir "mypasskey-native-host.exe")
+
+$setupMb = "{0:N2}" -f ((Get-Item $setupPath).Length / 1MB)
+$zipMb = "{0:N2}" -f ((Get-Item $zipPath).Length / 1MB)
+$setupApproxMb = "{0:N1}" -f ((Get-Item $setupPath).Length / 1MB)
+
+$sumLines = @(
+    "$setupHash  MyPassKey-Setup-$Version-x64.exe",
+    "$zipHash  $portableName.zip",
+    "$exeHash  $portableName/MyPassKey.exe",
+    "$hostHash  $portableName/mypasskey-native-host.exe"
+)
+Set-Content -Path $sumsPath -Value $sumLines -Encoding ASCII
+
+# Gather recent commit highlights (fallback when creating a new auto-bumped release)
+$commitHighlights = @()
+try {
+    $range = if ($PreviousTag) { "$PreviousTag..HEAD" } else { "-n 8" }
+    $logArgs = if ($PreviousTag) { @("log", $range, "--pretty=format:%s") } else { @("log", "-n", "8", "--pretty=format:%s") }
+    $rawLogs = & git @logArgs 2>$null
+    foreach ($line in $rawLogs) {
+        $t = $line.Trim()
+        if ($t -and -not $t.StartsWith("chore(release):")) {
+            $commitHighlights += $t
+        }
+    }
+} catch {
+    $commitHighlights = @()
+}
+
+# Read existing docs/update.json to preserve min_required floor when not raising it
+$updateJsonPath = Join-Path $repoRoot "docs\update.json"
+$existingUpdate = $null
+if (Test-Path $updateJsonPath) {
+    try {
+        $existingUpdate = Get-Content $updateJsonPath -Raw | ConvertFrom-Json
+    } catch {
+        $existingUpdate = $null
+    }
+}
+
+$minReqVersion = if ($MarkRequired) {
+    $Version
+} elseif ($existingUpdate -and $existingUpdate.min_required_version) {
+    [string]$existingUpdate.min_required_version
+} else {
+    $Version
+}
+
+$minReqBuild = if ($MarkRequired) {
+    $BuildNumber
+} elseif ($existingUpdate -and $existingUpdate.min_required_build) {
+    [int]$existingUpdate.min_required_build
+} else {
+    $BuildNumber
+}
+
+$effectiveReason = if ($RequiredReason.Trim().Length -gt 0) {
+    $RequiredReason.Trim()
+} elseif ($MarkRequired) {
+    "MyPassKey v$Version (Build $BuildNumber) includes a critical security or stability fix. Please update to continue using MyPassKey."
+} elseif ($existingUpdate -and $existingUpdate.required_reason) {
+    [string]$existingUpdate.required_reason
+} else {
+    "Please update to the minimum required MyPassKey release to continue."
+}
+
+$highlights = if ($existingUpdate -and $existingUpdate.latest_version -eq $Version -and $existingUpdate.highlights -and $existingUpdate.highlights.Count -gt 0) {
+    @($existingUpdate.highlights)
+} elseif ($commitHighlights.Count -gt 0) {
+    @($commitHighlights | Select-Object -First 6)
+} else {
+    @("MyPassKey v$Version (Build $BuildNumber) release")
+}
+
+$releaseDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd")
+$releaseNotesUrl = "https://github.com/udavinw/MyPassKey/releases/tag/v$Version"
+$downloadUrl = "https://github.com/udavinw/MyPassKey/releases/download/v$Version/MyPassKey-Setup-$Version-x64.exe"
+$portableUrl = "https://github.com/udavinw/MyPassKey/releases/download/v$Version/$portableName.zip"
+
+$updateObj = [ordered]@{
+    schema_version       = 1
+    latest_version       = $Version
+    latest_build         = $BuildNumber
+    min_required_version = $minReqVersion
+    min_required_build   = $minReqBuild
+    required_reason      = $effectiveReason
+    release_date         = $releaseDate
+    release_notes_url    = $releaseNotesUrl
+    download_url         = $downloadUrl
+    portable_url         = $portableUrl
+    installer_sha256     = $setupHash
+    highlights           = $highlights
+}
+Write-Utf8NoBom $updateJsonPath (($updateObj | ConvertTo-Json -Depth 4) + "`n")
+
+# Update or generate docs/RELEASE_NOTES_v<Version>.md
+$notesPath = Join-Path $repoRoot "docs\RELEASE_NOTES_v$Version.md"
+$checksumBlock = @"
+``````text
+$setupHash  MyPassKey-Setup-$Version-x64.exe
+$zipHash  $portableName.zip
+$exeHash  $portableName/MyPassKey.exe
+$hostHash  $portableName/mypasskey-native-host.exe
+``````
+"@
+
+if (Test-Path $notesPath) {
+    $notesText = Get-Content $notesPath -Raw
+    $notesText = [regex]::Replace($notesText, '```text[\s\S]*?```', $checksumBlock, 1)
+    $notesText = [regex]::Replace($notesText, 'MyPassKey-Setup-' + [regex]::Escape($Version) + '-x64\.exe`\s*\(`[^`]+`\)', "MyPassKey-Setup-$Version-x64.exe`` (``$setupMb MB``)")
+    $notesText = [regex]::Replace($notesText, [regex]::Escape($portableName) + '\.zip`\s*\(`[^`]+`\)', "$portableName.zip`` (``$zipMb MB``)")
+    Write-Utf8NoBom $notesPath $notesText
+} else {
+    $bulletLines = ($highlights | ForEach-Object { "- $_" }) -join "`r`n"
+    $newNotes = @"
+<!-- build-number: $BuildNumber -->
+<!-- min-required-version: $minReqVersion -->
+<!-- min-required-build: $minReqBuild -->
+<!-- required-reason: $effectiveReason -->
+
+# MyPassKey v$Version (Build $BuildNumber) — Windows x64 Release
+
+## Downloads
+- **Windows Setup Installer (Recommended)**: ``MyPassKey-Setup-$Version-x64.exe`` (``$setupMb MB``)
+- **Portable Edition (No Install)**: ``$portableName.zip`` (``$zipMb MB``)
+
+## Highlights
+$bulletLines
+
+## SHA-256 Checksums
+$checksumBlock
+
+Verify in PowerShell:
+``````powershell
+Get-FileHash .\MyPassKey-Setup-$Version-x64.exe -Algorithm SHA256
+``````
+
+---
+Copyright © 2026 Developed by **Udavin Wijesundara** — [udavinwijesundara.com](https://udavinwijesundara.com)
+"@
+    Write-Utf8NoBom $notesPath ($newNotes + "`n")
+}
+
+# Sync docs/index.html links, version labels, sizes, and SHA-256 hashes
+$indexPath = Join-Path $repoRoot "docs\index.html"
+if (Test-Path $indexPath) {
+    $html = Get-Content $indexPath -Raw
+    $shortVer = ($Version -split '\.')[0..1] -join '.'
+
+    $html = [regex]::Replace($html, 'MyPassKey v\d+\.\d+\.\d+', "MyPassKey v$Version")
+    $html = [regex]::Replace($html, '<span class="version-pill">v\d+\.\d+\.\d+</span>', "<span class=`"version-pill`">v$Version</span>")
+    $html = [regex]::Replace($html, 'Download v\d+\.\d+', "Download v$shortVer")
+    $html = [regex]::Replace($html, 'Release v\d+\.\d+\.\d+ · Build \d+', "Release v$Version · Build $BuildNumber")
+    $html = [regex]::Replace($html, 'Release v\d+\.\d+\.\d+</a>', "Release v$Version</a>")
+    $html = [regex]::Replace($html, 'releases/tag/v\d+\.\d+\.\d+', "releases/tag/v$Version")
+    $html = [regex]::Replace($html, 'releases/download/v\d+\.\d+\.\d+/MyPassKey-Setup-\d+\.\d+\.\d+-x64\.exe', "releases/download/v$Version/MyPassKey-Setup-$Version-x64.exe")
+    $html = [regex]::Replace($html, 'releases/download/v\d+\.\d+\.\d+/MyPassKey-v\d+\.\d+\.\d+-windows-x64\.zip', "releases/download/v$Version/$portableName.zip")
+    $html = [regex]::Replace($html, 'releases/download/v\d+\.\d+\.\d+/SHA256SUMS\.txt', "releases/download/v$Version/SHA256SUMS.txt")
+    $html = [regex]::Replace($html, 'MyPassKey-Setup-\d+\.\d+\.\d+-x64\.exe', "MyPassKey-Setup-$Version-x64.exe")
+    $html = [regex]::Replace($html, 'MyPassKey-v\d+\.\d+\.\d+-windows-x64\.zip', "$portableName.zip")
+    $html = [regex]::Replace($html, '<span id="meta-size">[^<]+</span>', "<span id=`"meta-size`">~$setupApproxMb MB Installer</span>")
+    $html = [regex]::Replace($html, '<span id="setup-size">[^<]+</span>', "<span id=`"setup-size`">$setupMb MB</span>")
+    $html = [regex]::Replace($html, '<span id="zip-size">[^<]+</span>', "<span id=`"zip-size`">$zipMb MB</span>")
+    $html = [regex]::Replace($html, '<span class="mono hash-val" id="hash-setup" title="SHA-256">SHA-256: [0-9a-f]{64}</span>\s*<button class="copy-btn" type="button" data-copy="[0-9a-f]{64}">Copy</button>', "<span class=`"mono hash-val`" id=`"hash-setup`" title=`"SHA-256`">SHA-256: $setupHash</span>`r`n                  <button class=`"copy-btn`" type=`"button`" data-copy=`"$setupHash`">Copy</button>")
+    $html = [regex]::Replace($html, '<span class="mono hash-val" id="hash-zip" title="SHA-256">SHA-256: [0-9a-f]{64}</span>\s*<button class="copy-btn" type="button" data-copy="[0-9a-f]{64}">Copy</button>', "<span class=`"mono hash-val`" id=`"hash-zip`" title=`"SHA-256`">SHA-256: $zipHash</span>`r`n                  <button class=`"copy-btn`" type=`"button`" data-copy=`"$zipHash`">Copy</button>")
+
+    Write-Utf8NoBom $indexPath $html
+}
+
+Write-Host "Packaged MyPassKey v$Version (Build $BuildNumber) successfully."
+Write-Host "  Installer : $setupPath ($setupMb MB)  SHA-256=$setupHash"
+Write-Host "  Portable  : $zipPath ($zipMb MB)  SHA-256=$zipHash"

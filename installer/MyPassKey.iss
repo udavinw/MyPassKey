@@ -2,7 +2,9 @@
 ; Copyright © 2026 Developed by Udavin Wijesundara — https://udavinwijesundara.com
 
 #define MyAppName "MyPassKey"
-#define MyAppVersion "1.1.0"
+#ifndef MyAppVersion
+  #define MyAppVersion "1.1.0"
+#endif
 #define MyAppPublisher "Udavin Wijesundara"
 #define MyAppURL "https://udavinwijesundara.com"
 #define MyAppExeName "MyPassKey.exe"
