@@ -6,7 +6,7 @@
     <title>MyPassKey — Fast, Offline Encrypted Password Manager for Windows</title>
     <meta
       name="description"
-      content="Download MyPassKey v1.0.0 — a pure-Rust, 100% offline Windows desktop password manager secured with app-bound Argon2id and AES-256-GCM encryption."
+      content="Download MyPassKey v1.1.0 — a pure-Rust, local-first Windows desktop password manager secured with app-bound Argon2id, AES-256-GCM, Windows Hello, System Tray Quick-Search, and Browser Extension Native Messaging."
     />
     <link rel="icon" href="favicon.ico" />
     <link rel="stylesheet" href="styles.css" />
@@ -17,7 +17,7 @@
         <a href="#" class="brand">
           <img src="logo.png" alt="MyPassKey logo" />
           <span>MyPassKey</span>
-          <span class="version-pill">v1.0.0</span>
+          <span class="version-pill">v1.1.0</span>
         </a>
         <nav class="nav-links" aria-label="Primary">
           <a href="#features">Features</a>
@@ -29,7 +29,7 @@
             rel="noopener noreferrer"
             >GitHub</a
           >
-          <a href="#download" class="nav-cta">Download v1.0</a>
+          <a href="#download" class="nav-cta">Download v1.1</a>
         </nav>
       </div>
     </header>
@@ -41,7 +41,7 @@
           <img src="logo.png" alt="MyPassKey Shield Key" class="hero-logo" />
           <div class="eyebrow">
             <span class="dot" aria-hidden="true"></span>
-            <span>Release v1.0.0 · Windows 10 / 11 (64-bit) · 100% Offline</span>
+            <span>Release v1.1.0 · Build 2 · Windows 10 / 11 (64-bit) · Local-First</span>
           </div>
           <h1>Your passwords, sealed on your device.</h1>
           <p class="hero-sub">
@@ -54,7 +54,7 @@
             <a
               id="hero-setup-btn"
               class="btn btn-primary"
-              href="https://github.com/udavinw/MyPassKey/releases/download/v1.0.0/MyPassKey-Setup-1.0.0-x64.exe"
+              href="https://github.com/udavinw/MyPassKey/releases/download/v1.1.0/MyPassKey-Setup-1.1.0-x64.exe"
             >
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -66,7 +66,7 @@
             <a
               id="hero-zip-btn"
               class="btn btn-secondary"
-              href="https://github.com/udavinw/MyPassKey/releases/download/v1.0.0/MyPassKey-v1.0.0-windows-x64.zip"
+              href="https://github.com/udavinw/MyPassKey/releases/download/v1.1.0/MyPassKey-v1.1.0-windows-x64.zip"
             >
               <span>Portable Edition (.zip)</span>
             </a>
@@ -75,7 +75,7 @@
           <div class="hero-meta">
             <span>Windows x64 Native Binary</span>
             <span>·</span>
-            <span id="meta-size">~3.9 MB Installer</span>
+            <span id="meta-size">~4.2 MB Installer</span>
             <span>·</span>
             <span>Zero Runtime Dependencies</span>
             <span>·</span>
@@ -324,20 +324,20 @@
                 <ul class="dl-list">
                   <li>Install for current user (no admin needed) or all users</li>
                   <li>Stores default vault safely in <code class="mono">%APPDATA%\MyPassKey</code></li>
-                  <li>File: <code class="mono">MyPassKey-Setup-1.0.0-x64.exe</code> (<span id="setup-size">3.86 MB</span>)</li>
+                  <li>File: <code class="mono">MyPassKey-Setup-1.1.0-x64.exe</code> (<span id="setup-size">4.19 MB</span>)</li>
                 </ul>
               </div>
               <div>
                 <a
                   class="btn btn-primary"
                   style="width: 100%; margin-bottom: 12px;"
-                  href="https://github.com/udavinw/MyPassKey/releases/download/v1.0.0/MyPassKey-Setup-1.0.0-x64.exe"
+                  href="https://github.com/udavinw/MyPassKey/releases/download/v1.1.0/MyPassKey-Setup-1.1.0-x64.exe"
                 >
                   Download Setup (.exe)
                 </a>
                 <div class="hash-box" id="verify">
-                  <span class="mono hash-val" id="hash-setup" title="SHA-256">SHA-256: ff04a96e64f6a26e32a6747fe7db0a30dfbe9708a64308fcbc1c8554582b5106</span>
-                  <button class="copy-btn" type="button" data-copy="ff04a96e64f6a26e32a6747fe7db0a30dfbe9708a64308fcbc1c8554582b5106">Copy</button>
+                  <span class="mono hash-val" id="hash-setup" title="SHA-256">SHA-256: 2a667ed972f4e3bd9131f6d126551ead4c9ef90c9a3003b1bfc2cdba1cffec3a</span>
+                  <button class="copy-btn" type="button" data-copy="2a667ed972f4e3bd9131f6d126551ead4c9ef90c9a3003b1bfc2cdba1cffec3a">Copy</button>
                 </div>
               </div>
             </div>
@@ -355,20 +355,20 @@
                 <ul class="dl-list">
                   <li>Extract anywhere and launch <code class="mono">MyPassKey.exe</code></li>
                   <li>Auto-detects a portable <code class="mono">vault.mpk</code> beside the exe</li>
-                  <li>File: <code class="mono">MyPassKey-v1.0.0-windows-x64.zip</code> (<span id="zip-size">2.32 MB</span>)</li>
+                  <li>File: <code class="mono">MyPassKey-v1.1.0-windows-x64.zip</code> (<span id="zip-size">2.92 MB</span>)</li>
                 </ul>
               </div>
               <div>
                 <a
                   class="btn btn-secondary"
                   style="width: 100%; margin-bottom: 12px;"
-                  href="https://github.com/udavinw/MyPassKey/releases/download/v1.0.0/MyPassKey-v1.0.0-windows-x64.zip"
+                  href="https://github.com/udavinw/MyPassKey/releases/download/v1.1.0/MyPassKey-v1.1.0-windows-x64.zip"
                 >
                   Download Portable (.zip)
                 </a>
                 <div class="hash-box">
-                  <span class="mono hash-val" id="hash-zip" title="SHA-256">SHA-256: e0eb95d841340a553967ef22fd45db41d99840f5dd6e6b920cf6f23c9b9d9757</span>
-                  <button class="copy-btn" type="button" data-copy="e0eb95d841340a553967ef22fd45db41d99840f5dd6e6b920cf6f23c9b9d9757">Copy</button>
+                  <span class="mono hash-val" id="hash-zip" title="SHA-256">SHA-256: a6335c1936e1b52821ca41e0afd61b98cc474e5597d12d51b8cc2b44a27072ed</span>
+                  <button class="copy-btn" type="button" data-copy="a6335c1936e1b52821ca41e0afd61b98cc474e5597d12d51b8cc2b44a27072ed">Copy</button>
                 </div>
               </div>
             </div>
@@ -381,11 +381,11 @@
             first launch. Click <strong>More info → Run anyway</strong>, and optionally verify
             your download against the SHA-256 hash above:
             <div class="verify-cmd">
-              <code class="mono">Get-FileHash .\MyPassKey-Setup-1.0.0-x64.exe -Algorithm SHA256</code>
+              <code class="mono">Get-FileHash .\MyPassKey-Setup-1.1.0-x64.exe -Algorithm SHA256</code>
               <button
                 class="copy-btn"
                 type="button"
-                data-copy="Get-FileHash .\MyPassKey-Setup-1.0.0-x64.exe -Algorithm SHA256"
+                data-copy="Get-FileHash .\MyPassKey-Setup-1.1.0-x64.exe -Algorithm SHA256"
               >
                 Copy
               </button>
@@ -409,8 +409,8 @@
         </div>
         <div class="footer-links">
           <a href="https://github.com/udavinw/MyPassKey" target="_blank" rel="noopener noreferrer">Source Code</a>
-          <a href="https://github.com/udavinw/MyPassKey/releases/tag/v1.0.0" target="_blank" rel="noopener noreferrer">Release v1.0.0</a>
-          <a href="https://github.com/udavinw/MyPassKey/releases/download/v1.0.0/SHA256SUMS.txt" target="_blank" rel="noopener noreferrer">SHA256SUMS.txt</a>
+          <a href="https://github.com/udavinw/MyPassKey/releases/tag/v1.1.0" target="_blank" rel="noopener noreferrer">Release v1.1.0</a>
+          <a href="https://github.com/udavinw/MyPassKey/releases/download/v1.1.0/SHA256SUMS.txt" target="_blank" rel="noopener noreferrer">SHA256SUMS.txt</a>
         </div>
       </div>
     </footer>

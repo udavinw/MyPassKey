@@ -23,7 +23,15 @@ type CopyAction = (String, &'static str, bool, String);
 
 #[derive(Default)]
 struct ListActions {
-    select: Option<String>,
+    select_click: Option<(String, bool, bool)>,
+    toggle_check: Option<String>,
+    toggle_select_all: bool,
+    clear_bulk: bool,
+    bulk_move_category: Option<String>,
+    bulk_set_favorite: Option<bool>,
+    bulk_trash: bool,
+    bulk_restore: bool,
+    bulk_delete_forever: bool,
     view: Option<String>,
     copy: Option<CopyAction>,
     open_url: Option<String>,
@@ -54,7 +62,7 @@ impl PasswordManagerApp {
             self.table_contents(ui, p, filtered, &mut acts);
         });
 
-        self.apply_list_actions(acts);
+        self.apply_list_actions(acts, filtered);
     }
 
     fn table_contents(
@@ -69,10 +77,24 @@ impl PasswordManagerApp {
         let current_browser = self.preferred_browser();
         let browser_short = current_browser.short_label();
         let browser_options = self.installed_browsers.clone();
+        let categories: Vec<String> = self
+            .session
+            .as_ref()
+            .map(|s| s.data.categories.clone())
+            .unwrap_or_default();
         let selected_entry = self
             .selected_entry_id
             .as_ref()
             .and_then(|id| filtered.iter().find(|e| &e.id == id).cloned());
+        let bulk_count = filtered
+            .iter()
+            .filter(|e| self.selected_ids.contains(&e.id))
+            .count();
+        let all_selected_favorited = bulk_count > 0
+            && filtered
+                .iter()
+                .filter(|e| self.selected_ids.contains(&e.id))
+                .all(|e| e.favorite);
 
         // ---- Header Toolbar -----------------------------------------------
         Frame::new()
@@ -145,55 +167,157 @@ impl PasswordManagerApp {
                                 }
                             });
 
-                        if let Some(sel) = &selected_entry {
-                            if is_bin {
-                                if Btn::danger_soft("Delete forever")
-                                    .small()
-                                    .icon(Icon::Trash)
-                                    .show(ui, p)
+                        if bulk_count <= 1 {
+                            if let Some(sel) = &selected_entry {
+                                if is_bin {
+                                    if Btn::danger_soft("Delete forever")
+                                        .small()
+                                        .icon(Icon::Trash)
+                                        .show(ui, p)
+                                        .clicked()
+                                    {
+                                        acts.delete_forever = Some(sel.id.clone());
+                                    }
+                                    if Btn::primary("Restore")
+                                        .small()
+                                        .icon(Icon::Restore)
+                                        .show(ui, p)
+                                        .clicked()
+                                    {
+                                        acts.restore = Some(sel.id.clone());
+                                    }
+                                    if Btn::secondary("View").small().show(ui, p).clicked() {
+                                        acts.view = Some(sel.id.clone());
+                                    }
+                                } else {
+                                    if icon_button(
+                                        ui,
+                                        Icon::Trash,
+                                        "Move selected record to Recycle Bin",
+                                        28.0,
+                                        p.text_muted,
+                                        p.danger_soft,
+                                    )
                                     .clicked()
-                                {
-                                    acts.delete_forever = Some(sel.id.clone());
-                                }
-                                if Btn::primary("Restore")
-                                    .small()
-                                    .icon(Icon::Restore)
-                                    .show(ui, p)
-                                    .clicked()
-                                {
-                                    acts.restore = Some(sel.id.clone());
-                                }
-                                if Btn::secondary("View").small().show(ui, p).clicked() {
-                                    acts.view = Some(sel.id.clone());
-                                }
-                            } else {
-                                if icon_button(
-                                    ui,
-                                    Icon::Trash,
-                                    "Move selected record to Recycle Bin",
-                                    28.0,
-                                    p.text_muted,
-                                    p.danger_soft,
-                                )
-                                .clicked()
-                                {
-                                    acts.trash = Some(sel.id.clone());
-                                }
-                                if Btn::secondary("Edit")
-                                    .small()
-                                    .icon(Icon::Pencil)
-                                    .show(ui, p)
-                                    .clicked()
-                                {
-                                    acts.edit = Some(sel.clone());
-                                }
-                                if Btn::secondary("View").small().show(ui, p).clicked() {
-                                    acts.view = Some(sel.id.clone());
+                                    {
+                                        acts.trash = Some(sel.id.clone());
+                                    }
+                                    if Btn::secondary("Edit")
+                                        .small()
+                                        .icon(Icon::Pencil)
+                                        .show(ui, p)
+                                        .clicked()
+                                    {
+                                        acts.edit = Some(sel.clone());
+                                    }
+                                    if Btn::secondary("View").small().show(ui, p).clicked() {
+                                        acts.view = Some(sel.id.clone());
+                                    }
                                 }
                             }
                         }
                     });
                 });
+
+                if bulk_count > 0 {
+                    ui.add_space(10.0);
+                    Frame::new()
+                        .fill(p.accent_soft)
+                        .stroke(Stroke::new(1.0_f32, mul_alpha(p.accent, 0.45)))
+                        .corner_radius(CornerRadius::same(RADIUS_MD))
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+                                ui.label(
+                                    RichText::new(format!("{bulk_count} selected"))
+                                        .font(FontId::new(12.5, semibold_family()))
+                                        .color(p.accent_text),
+                                );
+                                if bulk_count < filtered.len()
+                                    && Btn::ghost(&format!("Select all ({})", filtered.len()))
+                                        .small()
+                                        .tooltip("Select all visible items (Ctrl+A)")
+                                        .show(ui, p)
+                                        .clicked()
+                                {
+                                    acts.toggle_select_all = true;
+                                }
+                                if Btn::ghost("Clear")
+                                    .small()
+                                    .tooltip("Clear selection (Esc)")
+                                    .show(ui, p)
+                                    .clicked()
+                                {
+                                    acts.clear_bulk = true;
+                                }
+
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    if is_bin {
+                                        if Btn::danger_soft("Delete forever")
+                                            .small()
+                                            .icon(Icon::Trash)
+                                            .tooltip("Permanently erase all selected items")
+                                            .show(ui, p)
+                                            .clicked()
+                                        {
+                                            acts.bulk_delete_forever = true;
+                                        }
+                                        if Btn::primary("Restore")
+                                            .small()
+                                            .icon(Icon::Restore)
+                                            .tooltip("Restore all selected items from Recycle Bin")
+                                            .show(ui, p)
+                                            .clicked()
+                                        {
+                                            acts.bulk_restore = true;
+                                        }
+                                    } else {
+                                        if Btn::danger_soft("Move to bin")
+                                            .small()
+                                            .icon(Icon::Trash)
+                                            .tooltip("Move selected items to Recycle Bin (Del)")
+                                            .show(ui, p)
+                                            .clicked()
+                                        {
+                                            acts.bulk_trash = true;
+                                        }
+                                        let (fav_label, fav_icon, fav_target) =
+                                            if all_selected_favorited {
+                                                ("Unfavorite", Icon::Star, false)
+                                            } else {
+                                                ("Favorite", Icon::StarFilled, true)
+                                            };
+                                        if Btn::secondary(fav_label)
+                                            .small()
+                                            .icon(fav_icon)
+                                            .tooltip(if fav_target {
+                                                "Add all selected items to Favorites"
+                                            } else {
+                                                "Remove all selected items from Favorites"
+                                            })
+                                            .show(ui, p)
+                                            .clicked()
+                                        {
+                                            acts.bulk_set_favorite = Some(fav_target);
+                                        }
+                                        ComboBox::from_id_salt("bulk_move_category_combo")
+                                            .selected_text("Move to category…")
+                                            .width(148.0)
+                                            .show_ui(ui, |ui| {
+                                                for cat in &categories {
+                                                    if ui.selectable_label(false, cat).clicked() {
+                                                        acts.bulk_move_category = Some(cat.clone());
+                                                    }
+                                                }
+                                            });
+                                    }
+                                });
+                            });
+                        });
+                }
 
                 if is_bin {
                     ui.add_space(10.0);
@@ -252,21 +376,23 @@ impl PasswordManagerApp {
             return;
         }
 
-        // ---- Responsive 5-Column Geometry ---------------------------------
+        // ---- Responsive 5-Column Geometry (+ leading checkbox column) -----
         let table_w = ui.available_width();
-        let show_notes = table_w >= 680.0;
+        let w_check = 36.0;
+        let data_w = (table_w - w_check).max(320.0);
+        let show_notes = data_w >= 660.0;
         let (w_title, w_user, w_pass, w_url, w_notes) = if show_notes {
-            let wt = (table_w * 0.25).floor();
-            let wu = (table_w * 0.20).floor();
-            let wp = (table_w * 0.14).floor().clamp(104.0, 156.0);
-            let wurl = (table_w * 0.23).floor();
-            let wn = (table_w - wt - wu - wp - wurl).max(84.0);
+            let wt = (data_w * 0.25).floor();
+            let wu = (data_w * 0.20).floor();
+            let wp = (data_w * 0.14).floor().clamp(104.0, 156.0);
+            let wurl = (data_w * 0.23).floor();
+            let wn = (data_w - wt - wu - wp - wurl).max(84.0);
             (wt, wu, wp, wurl, wn)
         } else {
-            let wt = (table_w * 0.30).floor();
-            let wu = (table_w * 0.24).floor();
-            let wp = (table_w * 0.18).floor().max(88.0);
-            let wurl = (table_w - wt - wu - wp).max(90.0);
+            let wt = (data_w * 0.30).floor();
+            let wu = (data_w * 0.24).floor();
+            let wp = (data_w * 0.18).floor().max(88.0);
+            let wurl = (data_w - wt - wu - wp).max(90.0);
             (wt, wu, wp, wurl, 0.0)
         };
 
@@ -275,6 +401,45 @@ impl PasswordManagerApp {
         let (hdr_rect, _) = ui.allocate_exact_size(Vec2::new(table_w, header_h), Sense::hover());
         ui.painter()
             .rect_filled(hdr_rect, CornerRadius::ZERO, p.bg_elevated);
+
+        // Header Select-All checkbox
+        let hdr_check_rect = Rect::from_min_size(hdr_rect.min, Vec2::new(w_check, header_h));
+        let hdr_check_state = if bulk_count == 0 {
+            CheckState::Unchecked
+        } else if bulk_count == filtered.len() {
+            CheckState::Checked
+        } else {
+            CheckState::Indeterminate
+        };
+        let hdr_check_resp = ui
+            .interact(
+                hdr_check_rect,
+                ui.id().with("tbl_hdr_select_all"),
+                Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(if hdr_check_state == CheckState::Checked {
+                "Deselect all (Esc)"
+            } else {
+                "Select all visible items (Ctrl+A)"
+            });
+        paint_checkbox(
+            ui.painter(),
+            hdr_check_rect.center(),
+            hdr_check_state,
+            hdr_check_resp.hovered(),
+            p,
+        );
+        if hdr_check_resp.clicked() {
+            acts.toggle_select_all = true;
+        }
+        ui.painter().line_segment(
+            [
+                egui::pos2(hdr_check_rect.right(), hdr_rect.top() + 6.0),
+                egui::pos2(hdr_check_rect.right(), hdr_rect.bottom() - 6.0),
+            ],
+            Stroke::new(1.0_f32, p.border_subtle),
+        );
 
         let fifth_col_label = if is_bin { "Expires" } else { "Notes" };
         let cols: Vec<(SortColumn, &str, f32)> = if show_notes {
@@ -294,7 +459,7 @@ impl PasswordManagerApp {
             ]
         };
 
-        let mut x = hdr_rect.left();
+        let mut x = hdr_rect.left() + w_check;
         for (idx, (col_kind, col_label, col_w)) in cols.iter().enumerate() {
             let cell_rect =
                 Rect::from_min_size(egui::pos2(x, hdr_rect.top()), Vec2::new(*col_w, header_h));
@@ -356,6 +521,8 @@ impl PasswordManagerApp {
         let row_h = 38.0;
         let scroll_to_selected = std::mem::take(&mut self.scroll_selected_into_view);
 
+        let (ctrl_held, shift_held) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+
         ScrollArea::vertical()
             .id_salt("records_table_scroll")
             .auto_shrink([false, false])
@@ -363,10 +530,13 @@ impl PasswordManagerApp {
                 ui.spacing_mut().item_spacing.y = 0.0;
 
                 for (row_idx, entry) in filtered.iter().enumerate() {
-                    let is_selected = self.selected_entry_id.as_deref() == Some(entry.id.as_str());
+                    let is_checked = self.selected_ids.contains(&entry.id);
+                    let is_primary =
+                        self.selected_entry_id.as_deref() == Some(entry.id.as_str());
+                    let is_selected = is_checked || (bulk_count == 0 && is_primary);
                     let (row_rect, row_alloc_resp) =
                         ui.allocate_exact_size(Vec2::new(table_w, row_h), Sense::hover());
-                    if is_selected && scroll_to_selected {
+                    if is_primary && scroll_to_selected {
                         row_alloc_resp.scroll_to_me(None);
                     }
                     let is_hovered = ui.rect_contains_pointer(row_rect);
@@ -406,6 +576,40 @@ impl PasswordManagerApp {
 
                     let mut cx = row_rect.left();
 
+                    // ---- Cell 0: Multi-select Checkbox --------------------
+                    let check_rect = Rect::from_min_size(
+                        egui::pos2(cx, row_rect.top()),
+                        Vec2::new(w_check, row_h),
+                    );
+                    let check_resp = ui
+                        .interact(
+                            check_rect,
+                            ui.id().with("tbl_chk").with(&entry.id),
+                            Sense::click(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(if is_checked {
+                            "Deselect item"
+                        } else {
+                            "Select item for bulk actions"
+                        });
+                    paint_checkbox(
+                        ui.painter(),
+                        check_rect.center(),
+                        if is_checked {
+                            CheckState::Checked
+                        } else {
+                            CheckState::Unchecked
+                        },
+                        check_resp.hovered(),
+                        p,
+                    );
+                    if check_resp.clicked() {
+                        acts.toggle_check = Some(entry.id.clone());
+                    }
+                    draw_cell_divider(ui.painter(), check_rect, p);
+                    cx += w_check;
+
                     // ---- Cell 1: Title ------------------------------------
                     let title_rect = Rect::from_min_size(
                         egui::pos2(cx, row_rect.top()),
@@ -419,13 +623,13 @@ impl PasswordManagerApp {
                         )
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text(format!(
-                            "{} ({})\nDouble-click to view details",
+                            "{} ({})\nDouble-click to view details · Ctrl/Shift-click to multi-select",
                             entry.title, entry.category
                         ));
                     if title_resp.double_clicked() {
                         acts.view = Some(entry.id.clone());
                     } else if title_resp.clicked() {
-                        acts.select = Some(entry.id.clone());
+                        acts.select_click = Some((entry.id.clone(), ctrl_held, shift_held));
                     }
 
                     let av = Rect::from_center_size(
@@ -487,6 +691,18 @@ impl PasswordManagerApp {
                                 ui.painter(),
                                 egui::pos2(title_right, title_rect.center().y),
                                 "Stale",
+                                None,
+                                fg,
+                                bg,
+                            );
+                            title_right = r.left() - 5.0;
+                        }
+                        if self.health.duplicate_count(&entry.id) > 0 {
+                            let (fg, bg) = Tone::Warning.colors(p);
+                            let r = paint_pill_right(
+                                ui.painter(),
+                                egui::pos2(title_right, title_rect.center().y),
+                                "Duplicate",
                                 None,
                                 fg,
                                 bg,
@@ -558,7 +774,7 @@ impl PasswordManagerApp {
                         )
                         .on_hover_text(user_tip);
                     if user_resp.double_clicked() {
-                        acts.select = Some(entry.id.clone());
+                        acts.select_click = Some((entry.id.clone(), false, false));
                         if entry.item_kind == ItemKind::SecureNote {
                             acts.view = Some(entry.id.clone());
                         } else if !id_val.is_empty() {
@@ -566,7 +782,7 @@ impl PasswordManagerApp {
                                 Some((id_val.to_owned(), id_copy_label, false, user_copy_key));
                         }
                     } else if user_resp.clicked() {
-                        acts.select = Some(entry.id.clone());
+                        acts.select_click = Some((entry.id.clone(), ctrl_held, shift_held));
                     }
 
                     let (u_text, u_col) = if user_copied {
@@ -640,7 +856,7 @@ impl PasswordManagerApp {
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text(pass_tip);
                     if pass_resp.double_clicked() {
-                        acts.select = Some(entry.id.clone());
+                        acts.select_click = Some((entry.id.clone(), false, false));
                         if has_secret {
                             acts.copy =
                                 Some((secret_val.to_owned(), secret_label, true, pass_copy_key));
@@ -648,7 +864,7 @@ impl PasswordManagerApp {
                             acts.view = Some(entry.id.clone());
                         }
                     } else if pass_resp.clicked() {
-                        acts.select = Some(entry.id.clone());
+                        acts.select_click = Some((entry.id.clone(), ctrl_held, shift_held));
                     }
 
                     let (p_text, p_font, p_col) = if pass_copied {
@@ -719,14 +935,14 @@ impl PasswordManagerApp {
                         })
                         .on_hover_text(url_tip);
                     if url_resp.double_clicked() {
-                        acts.select = Some(entry.id.clone());
+                        acts.select_click = Some((entry.id.clone(), false, false));
                         if has_url {
                             acts.open_url = Some(entry.url.clone());
                         } else if meta_url_display.is_some() {
                             acts.view = Some(entry.id.clone());
                         }
                     } else if url_resp.clicked() {
-                        acts.select = Some(entry.id.clone());
+                        acts.select_click = Some((entry.id.clone(), ctrl_held, shift_held));
                     }
 
                     let (url_txt, url_col) = if has_url {
@@ -806,7 +1022,7 @@ impl PasswordManagerApp {
                         if notes_resp.double_clicked() {
                             acts.view = Some(entry.id.clone());
                         } else if notes_resp.clicked() {
-                            acts.select = Some(entry.id.clone());
+                            acts.select_click = Some((entry.id.clone(), ctrl_held, shift_held));
                         }
 
                         if !display_text.trim().is_empty() {
@@ -824,10 +1040,23 @@ impl PasswordManagerApp {
                         None
                     };
 
-                    // Right-click context menu on every cell
+                    // Right-click context menu on every cell (bulk menu when multi-selected)
+                    let use_bulk_menu = bulk_count > 1 && is_checked;
                     let mut attach_menu = |resp: egui::Response| {
                         resp.context_menu(|ui| {
-                            entry_context_menu(ui, p, entry, is_bin, &browser_short, acts);
+                            if use_bulk_menu {
+                                bulk_context_menu(
+                                    ui,
+                                    p,
+                                    bulk_count,
+                                    is_bin,
+                                    all_selected_favorited,
+                                    &categories,
+                                    acts,
+                                );
+                            } else {
+                                entry_context_menu(ui, p, entry, is_bin, &browser_short, acts);
+                            }
                         });
                     };
                     attach_menu(title_resp);
@@ -890,6 +1119,13 @@ impl PasswordManagerApp {
                     )
                 }
             }
+            CategoryFilter::Duplicates => (
+                Icon::ShieldCheck,
+                Tone::Success,
+                "No duplicate accounts",
+                "Every website and username combination in your vault is unique.",
+                false,
+            ),
             CategoryFilter::Favorites => (
                 Icon::Star,
                 Tone::Warning,
@@ -955,7 +1191,7 @@ impl PasswordManagerApp {
         });
     }
 
-    fn apply_list_actions(&mut self, acts: ListActions) {
+    fn apply_list_actions(&mut self, acts: ListActions, filtered: &[PasswordEntry]) {
         if acts.new_entry {
             self.start_new_entry();
         }
@@ -966,17 +1202,99 @@ impl PasswordManagerApp {
             self.set_preferred_browser(browser);
         }
         if let Some(kind_filter) = acts.set_kind_filter {
+            if self.kind_filter != kind_filter {
+                self.clear_bulk_selection();
+            }
             self.kind_filter = kind_filter;
         }
         if let Some(col) = acts.sort {
             self.toggle_sort(col);
         }
-        if let Some(id) = acts.select {
+        if acts.clear_bulk {
+            self.clear_bulk_selection();
+        }
+        if acts.toggle_select_all {
+            let all_visible_selected =
+                !filtered.is_empty() && filtered.iter().all(|e| self.selected_ids.contains(&e.id));
+            if all_visible_selected {
+                self.clear_bulk_selection();
+            } else {
+                self.selected_ids = filtered.iter().map(|e| e.id.clone()).collect();
+                self.selection_anchor_id = filtered.first().map(|e| e.id.clone());
+            }
+        }
+        if let Some(id) = acts.toggle_check {
+            if !self.selected_ids.remove(&id) {
+                self.selected_ids.insert(id.clone());
+            }
+            self.selection_anchor_id = Some(id.clone());
             if self.selected_entry_id.as_deref() != Some(id.as_str()) {
                 self.selected_entry_id = Some(id);
                 self.reset_detail_view_state();
             }
         }
+        if let Some((id, ctrl_held, shift_held)) = acts.select_click {
+            if shift_held {
+                let anchor_id = self
+                    .selection_anchor_id
+                    .as_deref()
+                    .or(self.selected_entry_id.as_deref());
+                let target_idx = filtered.iter().position(|e| e.id == id);
+                let anchor_idx =
+                    anchor_id.and_then(|aid| filtered.iter().position(|e| e.id == aid));
+                if let (Some(a), Some(b)) = (anchor_idx, target_idx) {
+                    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                    for item in &filtered[lo..=hi] {
+                        self.selected_ids.insert(item.id.clone());
+                    }
+                } else {
+                    self.selected_ids.insert(id.clone());
+                    self.selection_anchor_id = Some(id.clone());
+                }
+            } else if ctrl_held {
+                if self.selected_ids.is_empty() {
+                    if let Some(prev) = self.selected_entry_id.clone() {
+                        if prev != id && filtered.iter().any(|e| e.id == prev) {
+                            self.selected_ids.insert(prev);
+                        }
+                    }
+                }
+                if !self.selected_ids.remove(&id) {
+                    self.selected_ids.insert(id.clone());
+                }
+                self.selection_anchor_id = Some(id.clone());
+            } else {
+                self.selected_ids.clear();
+                self.selection_anchor_id = Some(id.clone());
+            }
+
+            if self.selected_entry_id.as_deref() != Some(id.as_str()) {
+                self.selected_entry_id = Some(id);
+                self.reset_detail_view_state();
+            }
+        }
+
+        let visible_selected_ids: Vec<String> = filtered
+            .iter()
+            .filter(|e| self.selected_ids.contains(&e.id))
+            .map(|e| e.id.clone())
+            .collect();
+        if let Some(cat) = acts.bulk_move_category {
+            self.bulk_move_category(&visible_selected_ids, &cat);
+        }
+        if let Some(fav) = acts.bulk_set_favorite {
+            self.bulk_set_favorite(&visible_selected_ids, fav);
+        }
+        if acts.bulk_trash {
+            self.request_bulk_trash_records(visible_selected_ids.clone());
+        }
+        if acts.bulk_restore {
+            self.bulk_restore_records(&visible_selected_ids);
+        }
+        if acts.bulk_delete_forever {
+            self.request_bulk_delete_records_forever(visible_selected_ids);
+        }
+
         if let Some((text, label, is_secret, key)) = acts.copy {
             self.copy_to_clipboard(&text, label, is_secret, Some(key));
         }
@@ -1005,6 +1323,7 @@ impl PasswordManagerApp {
             let count = self.session.as_mut().map_or(0, |s| s.data.empty_trash());
             self.confirm_empty_bin = false;
             self.selected_entry_id = None;
+            self.clear_bulk_selection();
             if count > 0 && self.persist_session() {
                 self.show_toast(
                     format!("Permanently erased {count} item(s)"),
@@ -1391,6 +1710,117 @@ impl PasswordManagerApp {
         } else if let Some(id) = act_open_id {
             self.reveal_entry_from_search(id);
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CheckState {
+    Unchecked,
+    Indeterminate,
+    Checked,
+}
+
+fn paint_checkbox(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    state: CheckState,
+    hovered: bool,
+    p: &Palette,
+) {
+    let rect = Rect::from_center_size(center, Vec2::splat(16.0));
+    match state {
+        CheckState::Unchecked => {
+            if hovered {
+                painter.rect_filled(rect, CornerRadius::same(4), p.bg_input);
+            }
+            painter.rect_stroke(
+                rect,
+                CornerRadius::same(4),
+                Stroke::new(1.25_f32, if hovered { p.accent } else { p.border_strong }),
+                egui::StrokeKind::Inside,
+            );
+        }
+        CheckState::Checked => {
+            painter.rect_filled(rect, CornerRadius::same(4), p.accent);
+            let icon_rect = Rect::from_center_size(center, Vec2::splat(11.0));
+            paint_icon(painter, icon_rect, Icon::Check, p.on_accent);
+        }
+        CheckState::Indeterminate => {
+            painter.rect_filled(rect, CornerRadius::same(4), p.accent);
+            painter.line_segment(
+                [
+                    egui::pos2(center.x - 4.0, center.y),
+                    egui::pos2(center.x + 4.0, center.y),
+                ],
+                Stroke::new(2.0_f32, p.on_accent),
+            );
+        }
+    }
+}
+
+fn bulk_context_menu(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    count: usize,
+    is_bin: bool,
+    all_favorited: bool,
+    categories: &[String],
+    acts: &mut ListActions,
+) {
+    ui.set_min_width(210.0);
+    ui.label(
+        RichText::new(format!("{count} items selected"))
+            .font(FontId::new(11.5, semibold_family()))
+            .color(p.text_muted),
+    );
+    ui.separator();
+    if is_bin {
+        if ui
+            .button(RichText::new(format!("Restore {count} items")).color(p.accent_text))
+            .clicked()
+        {
+            acts.bulk_restore = true;
+            ui.close_menu();
+        }
+        ui.separator();
+        if ui
+            .button(RichText::new(format!("Delete {count} items permanently")).color(p.danger))
+            .clicked()
+        {
+            acts.bulk_delete_forever = true;
+            ui.close_menu();
+        }
+    } else {
+        ui.menu_button("Move to category", |ui| {
+            for cat in categories {
+                if ui.button(cat).clicked() {
+                    acts.bulk_move_category = Some(cat.clone());
+                    ui.close_menu();
+                }
+            }
+        });
+        let fav_lbl = if all_favorited {
+            "Remove from favorites"
+        } else {
+            "Add to favorites"
+        };
+        if ui.button(fav_lbl).clicked() {
+            acts.bulk_set_favorite = Some(!all_favorited);
+            ui.close_menu();
+        }
+        ui.separator();
+        if ui
+            .button(RichText::new(format!("Move {count} items to Recycle Bin")).color(p.danger))
+            .clicked()
+        {
+            acts.bulk_trash = true;
+            ui.close_menu();
+        }
+    }
+    ui.separator();
+    if ui.button("Clear selection").clicked() {
+        acts.clear_bulk = true;
+        ui.close_menu();
     }
 }
 

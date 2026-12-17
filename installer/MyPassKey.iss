@@ -2,12 +2,16 @@
 ; Copyright © 2026 Developed by Udavin Wijesundara — https://udavinwijesundara.com
 
 #define MyAppName "MyPassKey"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.1.0"
 #define MyAppPublisher "Udavin Wijesundara"
 #define MyAppURL "https://udavinwijesundara.com"
 #define MyAppExeName "MyPassKey.exe"
+#define MyNativeHostExeName "mypasskey-native-host.exe"
 #ifndef MyAppSourceExe
   #define MyAppSourceExe "..\target\release\mypasskey.exe"
+#endif
+#ifndef MyNativeHostSourceExe
+  #define MyNativeHostSourceExe "..\target\release\mypasskey-native-host.exe"
 #endif
 
 [Setup]
@@ -59,7 +63,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#MyAppSourceExe}"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
+Source: "{#MyNativeHostSourceExe}"; DestDir: "{app}"; DestName: "{#MyNativeHostExeName}"; Flags: ignoreversion
 Source: "..\dist\MyPassKey-v{#MyAppVersion}-windows-x64\QUICK_START.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\browser-extension\*"; DestDir: "{app}\browser-extension"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

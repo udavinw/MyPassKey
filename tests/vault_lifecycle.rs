@@ -9,11 +9,19 @@ use mypasskey::model::{
     ApiKeyDetails, CardDetails, CustomField, ItemKind, PasswordEntry, QuickSearchHotkey, VaultData,
     VaultSettings, WifiDetails,
 };
+use mypasskey::native_messaging::{
+    check_saved_login, match_entries_for_url, resolve_credential_for_url, upsert_browser_login,
+    CheckSavedStatus, MatchQuality, SaveLoginOutcome, FIREFOX_EXTENSION_ID,
+};
 use mypasskey::storage::{
     apply_imported_vault, change_master_password, create_new_vault, export_encrypted_data,
     read_encrypted_import, save_session, unlock_vault, unlock_vault_with_key, AppConfig,
     ImportMode, VaultError,
 };
+use mypasskey::updater::{
+    evaluate_manifest, evaluate_persisted_floor, UpdateCheckOutcome, UpdateManifest, UpdateUrgency,
+};
+use mypasskey::APP_BUILD_NUMBER;
 
 #[test]
 fn full_vault_export_import_rekey_and_recycle_bin_lifecycle() {
@@ -336,4 +344,245 @@ fn tray_and_quick_search_settings_persist_and_remain_v1_compatible() {
     );
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bulk_operations_and_duplicate_detection_round_trip_encrypted() {
+    let dir = std::env::temp_dir().join(format!("mypasskey_bulk_{}", uuid::Uuid::new_v4()));
+    let vault_path = dir.join("bulk.mpk");
+
+    let mut session = create_new_vault(&vault_path, "BulkMaster#2026").unwrap();
+    let e1 = PasswordEntry::new(
+        "GitHub Work".into(),
+        "Dev@Company.io".into(),
+        "UniquePass#111".into(),
+        "https://www.github.com/login".into(),
+        "Personal".into(),
+        String::new(),
+        false,
+    );
+    let e2 = PasswordEntry::new(
+        "GitHub Duplicate".into(),
+        "dev@company.io".into(),
+        "UniquePass#222".into(),
+        "http://github.com/".into(),
+        "Personal".into(),
+        String::new(),
+        false,
+    );
+    let e3 = PasswordEntry::new(
+        "Stripe".into(),
+        "billing@company.io".into(),
+        "UniquePass#333".into(),
+        "https://dashboard.stripe.com".into(),
+        "Finance".into(),
+        String::new(),
+        false,
+    );
+    let id1 = e1.id.clone();
+    let id2 = e2.id.clone();
+    let id3 = e3.id.clone();
+    session.data.entries.extend([e1, e2, e3]);
+
+    // Detect duplicate URL + username pair across normalized URLs
+    let dups = session.data.duplicate_entry_counts();
+    assert_eq!(dups.get(&id1), Some(&1));
+    assert_eq!(dups.get(&id2), Some(&1));
+    assert!(!dups.contains_key(&id3));
+
+    // Batch move category & favorite toggle, then trash the duplicate
+    assert_eq!(
+        session
+            .data
+            .move_entries_to_category(&[id1.clone(), id3.clone()], "Work"),
+        2
+    );
+    assert_eq!(
+        session
+            .data
+            .set_entries_favorite(&[id1.clone(), id3.clone()], true),
+        2
+    );
+    assert_eq!(
+        session
+            .data
+            .move_entries_to_trash(std::slice::from_ref(&id2)),
+        1
+    );
+    save_session(&vault_path, &session).unwrap();
+    drop(session);
+
+    // Reload from encrypted disk and verify duplicate warning is resolved and batch edits persisted
+    let reopened = unlock_vault(&vault_path, "BulkMaster#2026").unwrap();
+    assert!(reopened.data.duplicate_entry_counts().is_empty());
+    let loaded1 = reopened.data.entries.iter().find(|e| e.id == id1).unwrap();
+    let loaded2 = reopened.data.entries.iter().find(|e| e.id == id2).unwrap();
+    let loaded3 = reopened.data.entries.iter().find(|e| e.id == id3).unwrap();
+    assert_eq!(loaded1.category, "Work");
+    assert!(loaded1.favorite);
+    assert!(loaded2.is_deleted());
+    assert_eq!(loaded3.category, "Work");
+    assert!(loaded3.favorite);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn browser_extension_native_messaging_matching_save_and_manifests() {
+    let dir = std::env::temp_dir().join(format!("mypasskey_ext_{}", uuid::Uuid::new_v4()));
+    let vault_path = dir.join("ext.mpk");
+
+    // 1. Save new browser login, verify URL matching & credential verification, then update password.
+    let mut session = create_new_vault(&vault_path, "ExtMaster#2026").unwrap();
+    let (outcome, id, title) = upsert_browser_login(
+        &mut session.data,
+        "https://github.com/login",
+        "GitHub",
+        "octocat@github.com",
+        "Initial#Pass2026",
+    )
+    .unwrap();
+    assert_eq!(outcome, SaveLoginOutcome::Created);
+    assert_eq!(title, "GitHub");
+
+    let (host, matches) =
+        match_entries_for_url(&session.data, "https://accounts.github.com/signin").unwrap();
+    assert_eq!(host, "accounts.github.com");
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].id, id);
+    assert_eq!(matches[0].match_quality, MatchQuality::SameDomain);
+
+    let cred =
+        resolve_credential_for_url(&session.data, &id, "https://www.github.com/session").unwrap();
+    assert_eq!(cred.password, "Initial#Pass2026");
+    assert!(resolve_credential_for_url(&session.data, &id, "https://evil-github.com").is_none());
+
+    let (chk, _, _, _) = check_saved_login(
+        &session.data,
+        "https://github.com/login",
+        "octocat@github.com",
+        "Rotated#Pass2026",
+    )
+    .unwrap();
+    assert_eq!(chk, CheckSavedStatus::PasswordChanged);
+
+    let (upd_outcome, upd_id, _) = upsert_browser_login(
+        &mut session.data,
+        "https://github.com/login",
+        "GitHub",
+        "octocat@github.com",
+        "Rotated#Pass2026",
+    )
+    .unwrap();
+    assert_eq!(upd_outcome, SaveLoginOutcome::Updated);
+    assert_eq!(upd_id, id);
+
+    session.data.settings.browser_extension_enabled = true;
+    session.data.settings.chrome_extension_ids =
+        vec!["abcdefghijklmnopabcdefghijklmnop".to_owned()];
+    save_session(&vault_path, &session).unwrap();
+    drop(session);
+
+    // 2. Reload encrypted vault and verify updated password, archived history, and settings persisted.
+    let reopened = unlock_vault(&vault_path, "ExtMaster#2026").unwrap();
+    assert!(reopened.data.settings.browser_extension_enabled);
+    assert_eq!(
+        reopened.data.settings.chrome_extension_ids,
+        vec!["abcdefghijklmnopabcdefghijklmnop"]
+    );
+    assert_eq!(reopened.data.entries[0].password, "Rotated#Pass2026");
+    assert_eq!(reopened.data.entries[0].password_history.len(), 1);
+    assert_eq!(
+        reopened.data.entries[0].password_history[0].password,
+        "Initial#Pass2026"
+    );
+
+    // 3. Validate shipped browser extension manifests are valid JSON with required Native Messaging keys.
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("browser-extension");
+    let chromium_manifest: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(manifest_dir.join("manifest.json")).unwrap())
+            .unwrap();
+    assert_eq!(chromium_manifest["manifest_version"], 3);
+    assert!(chromium_manifest["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p == "nativeMessaging"));
+
+    let firefox_manifest: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(manifest_dir.join("manifest.firefox.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        firefox_manifest["browser_specific_settings"]["gecko"]["id"],
+        FIREFOX_EXTENSION_ID
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn updater_required_build_gate_and_settings_backward_compatibility() {
+    // Legacy v1.0.0 VaultSettings & AppConfig default to `auto_check_updates = true`.
+    let legacy_settings: VaultSettings =
+        serde_json::from_str(r#"{"theme":"Dark","auto_lock_minutes":5}"#).unwrap();
+    assert!(legacy_settings.auto_check_updates);
+
+    let legacy_cfg: AppConfig =
+        serde_json::from_str(r#"{"vault_path":null,"last_theme":"Dark"}"#).unwrap();
+    assert!(legacy_cfg.auto_check_updates);
+    assert!(legacy_cfg.required_update_floor.is_none());
+
+    // A manifest requiring a higher build than APP_BUILD_NUMBER triggers a Required update block.
+    let manifest = UpdateManifest {
+        schema_version: 1,
+        latest_version: "1.2.0".to_owned(),
+        latest_build: APP_BUILD_NUMBER + 1,
+        min_required_version: Some("1.2.0".to_owned()),
+        min_required_build: Some(APP_BUILD_NUMBER + 1),
+        required_reason: Some("Major security fix required.".to_owned()),
+        release_date: Some("2026-12-25".to_owned()),
+        release_notes_url: Some(
+            "https://github.com/udavinw/MyPassKey/releases/tag/v1.2.0".to_owned(),
+        ),
+        download_url: Some(
+            "https://github.com/udavinw/MyPassKey/releases/download/v1.2.0/MyPassKey-Setup-1.2.0-x64.exe"
+                .to_owned(),
+        ),
+        portable_url: None,
+        installer_sha256: None,
+        highlights: vec!["Critical security update".to_owned()],
+    };
+
+    let outcome =
+        evaluate_manifest(&manifest, env!("CARGO_PKG_VERSION"), APP_BUILD_NUMBER).unwrap();
+    let info = match outcome {
+        UpdateCheckOutcome::UpdateAvailable(info) => info,
+        UpdateCheckOutcome::UpToDate => unreachable!(),
+    };
+    assert_eq!(info.urgency, UpdateUrgency::Required);
+
+    // Persisted required floor continues blocking the current build offline and clears after upgrade.
+    let floor = info.to_required_floor();
+    assert!(
+        evaluate_persisted_floor(&floor, env!("CARGO_PKG_VERSION"), APP_BUILD_NUMBER).is_some()
+    );
+    assert!(evaluate_persisted_floor(&floor, "1.2.0", APP_BUILD_NUMBER + 1).is_none());
+
+    // Hosted `docs/update.json` manifest is valid JSON, matches current release, and requires v1.0.0 to upgrade.
+    let hosted_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("docs")
+        .join("update.json");
+    let hosted: UpdateManifest =
+        serde_json::from_str(&fs::read_to_string(hosted_path).unwrap()).unwrap();
+    assert_eq!(hosted.latest_version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(hosted.latest_build, APP_BUILD_NUMBER);
+    assert_eq!(
+        evaluate_manifest(&hosted, env!("CARGO_PKG_VERSION"), APP_BUILD_NUMBER).unwrap(),
+        UpdateCheckOutcome::UpToDate
+    );
+    assert!(matches!(
+        evaluate_manifest(&hosted, "1.0.0", 1).unwrap(),
+        UpdateCheckOutcome::UpdateAvailable(ref u) if u.urgency == UpdateUrgency::Required
+    ));
 }

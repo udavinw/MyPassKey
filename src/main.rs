@@ -2,6 +2,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod browser_bridge;
 mod icons;
 mod os_security;
 mod system_tray;

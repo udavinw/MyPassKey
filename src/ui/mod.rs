@@ -24,6 +24,11 @@ use mypasskey::model::{
     normalize_tags, ApiKeyDetails, CardDetails, CustomField, ItemKind, PasswordEntry,
     QuickSearchHotkey, ThemeMode, VaultData, WifiDetails,
 };
+use mypasskey::native_messaging::{
+    check_saved_login, is_valid_chromium_extension_id, match_entries_for_url,
+    normalize_chromium_extension_ids, resolve_credential_for_url, upsert_browser_login,
+    ExtensionRequest, ExtensionResponse, ResponsePayload, SaveLoginOutcome, PROTOCOL_VERSION,
+};
 use mypasskey::password_gen::{
     evaluate_strength, generate_password, GeneratorOptions, StrengthLevel,
 };
@@ -32,8 +37,17 @@ use mypasskey::storage::{
     load_app_config, read_encrypted_import, resolve_initial_vault_path, save_app_config,
     save_session, unlock_vault, AppConfig, ImportMode, UnlockedSession, VaultError,
 };
+use mypasskey::updater::{
+    check_for_updates, evaluate_persisted_floor, RequiredUpdateFloor, UpdateCheckOutcome,
+    UpdateError, UpdateInfo, UpdateUrgency,
+};
+use mypasskey::APP_BUILD_NUMBER;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::browser_bridge::{
+    query_registration_status, register_native_messaging_hosts, unregister_native_messaging_hosts,
+    BrowserBridgeServer, BrowserRegistrationStatus,
+};
 use crate::icons::{load_logo_texture, paint_icon, Icon};
 use crate::os_security::{
     extract_window_handle, is_window_minimized, set_screen_capture_protection,
@@ -73,6 +87,7 @@ pub(super) enum CategoryFilter {
     Reused,
     Stale,
     Breached,
+    Duplicates,
     RecycleBin,
 }
 
@@ -87,6 +102,7 @@ impl CategoryFilter {
             Self::Reused => "Reused Passwords".to_owned(),
             Self::Stale => "Stale Passwords (>1 yr)".to_owned(),
             Self::Breached => "Breached Passwords".to_owned(),
+            Self::Duplicates => "Duplicate Accounts".to_owned(),
             Self::RecycleBin => "Recycle Bin".to_owned(),
         }
     }
@@ -112,6 +128,10 @@ pub(super) struct VaultHealth {
     stale_ids: HashSet<String>,
     /// Active password-checked records matched by the opt-in HIBP breach check.
     breached_ids: HashSet<String>,
+    /// Record id -> number of *other* active records sharing the same normalized URL + username.
+    duplicate_counts: HashMap<String, usize>,
+    /// Subset of `duplicate_counts` belonging to password-health-checked records (for Vault Health score).
+    health_duplicate_ids: HashSet<String>,
     active_total: usize,
 }
 
@@ -123,11 +143,16 @@ impl VaultHealth {
         let mut groups: HashMap<&str, Vec<&str>> = HashMap::new();
         let mut active_total = 0;
         let now_ts = chrono::Utc::now().timestamp();
+        let duplicate_counts = data.duplicate_entry_counts();
+        let mut health_duplicate_ids = HashSet::new();
         for e in data.entries.iter().filter(|e| !e.is_deleted()) {
             if !e.item_kind.checks_password_health() {
                 continue;
             }
             active_total += 1;
+            if duplicate_counts.contains_key(&e.id) {
+                health_duplicate_ids.insert(e.id.clone());
+            }
             if e.password.is_empty() {
                 continue;
             }
@@ -156,6 +181,8 @@ impl VaultHealth {
             reuse_counts,
             stale_ids,
             breached_ids,
+            duplicate_counts,
+            health_duplicate_ids,
             active_total,
         }
     }
@@ -176,6 +203,10 @@ impl VaultHealth {
         self.breached_ids.contains(id)
     }
 
+    pub(super) fn duplicate_count(&self, id: &str) -> usize {
+        self.duplicate_counts.get(id).copied().unwrap_or(0)
+    }
+
     pub(super) fn weak_count(&self) -> usize {
         self.weak_ids.len()
     }
@@ -192,7 +223,11 @@ impl VaultHealth {
         self.breached_ids.len()
     }
 
-    /// Percentage of active records with no weak/reused/stale/breached finding.
+    pub(super) fn duplicates_count(&self) -> usize {
+        self.duplicate_counts.len()
+    }
+
+    /// Percentage of active records with no weak/reused/stale/breached/duplicate finding.
     pub(super) fn score(&self) -> Option<u8> {
         if self.active_total == 0 {
             return None;
@@ -203,6 +238,7 @@ impl VaultHealth {
             .chain(self.reuse_counts.keys())
             .chain(self.stale_ids.iter())
             .chain(self.breached_ids.iter())
+            .chain(self.health_duplicate_ids.iter())
             .collect::<HashSet<_>>()
             .len();
         let healthy = self.active_total.saturating_sub(flagged);
@@ -216,9 +252,15 @@ pub(super) enum PendingDeleteConfirm {
         id: String,
         title: String,
     },
+    MoveRecordsToTrash {
+        ids: Vec<String>,
+    },
     DeleteRecordForever {
         id: String,
         title: String,
+    },
+    DeleteRecordsForever {
+        ids: Vec<String>,
     },
     DeleteCategory {
         name: String,
@@ -285,6 +327,11 @@ pub(super) struct PendingHelloEnroll {
 
 pub(super) struct PendingHelloUnlock {
     rx: Receiver<Result<UnlockedSession, HelloError>>,
+}
+
+pub(super) struct PendingUpdateCheck {
+    manual: bool,
+    rx: Receiver<Result<UpdateCheckOutcome, UpdateError>>,
 }
 
 pub(super) struct SplashState {
@@ -544,6 +591,8 @@ pub struct PasswordManagerApp {
     pub(super) sort_col: SortColumn,
     pub(super) sort_asc: bool,
     pub(super) selected_entry_id: Option<String>,
+    pub(super) selected_ids: HashSet<String>,
+    pub(super) selection_anchor_id: Option<String>,
     pub(super) scroll_selected_into_view: bool,
     pub(super) reveal_preview_password: bool,
     pub(super) reveal_card_number: bool,
@@ -610,6 +659,20 @@ pub struct PasswordManagerApp {
     pub(super) quick_search_seen_focus: bool,
     pub(super) quick_search_opened_at: Option<Instant>,
     pub(super) quick_search_feedback: Option<(String, Instant)>,
+
+    pub(super) browser_extension_enabled: bool,
+    pub(super) chrome_extension_ids: Vec<String>,
+    pub(super) chrome_ext_id_input: String,
+    pub(super) browser_reg_status: BrowserRegistrationStatus,
+    browser_bridge: Option<BrowserBridgeServer>,
+
+    pub(super) auto_check_updates: bool,
+    pub(super) skipped_update_version: Option<String>,
+    required_update_floor: Option<RequiredUpdateFloor>,
+    pub(super) pending_update_check: Option<PendingUpdateCheck>,
+    pub(super) available_update_modal: Option<UpdateInfo>,
+    pub(super) required_update_block: Option<UpdateInfo>,
+    pub(super) update_status_summary: Option<String>,
 }
 
 impl PasswordManagerApp {
@@ -627,6 +690,19 @@ impl PasswordManagerApp {
         let close_to_tray = app_cfg.close_to_tray;
         let quick_search_hotkey_enabled = app_cfg.quick_search_hotkey_enabled;
         let quick_search_hotkey = app_cfg.quick_search_hotkey;
+        let browser_extension_enabled = app_cfg.browser_extension_enabled;
+        let chrome_extension_ids = normalize_chromium_extension_ids(&app_cfg.chrome_extension_ids);
+        let browser_reg_status = query_registration_status();
+        let auto_check_updates = app_cfg.auto_check_updates;
+        let skipped_update_version = app_cfg.skipped_update_version.clone();
+        let mut required_update_floor = app_cfg.required_update_floor.clone();
+        let required_update_block = required_update_floor.as_ref().and_then(|floor| {
+            evaluate_persisted_floor(floor, env!("CARGO_PKG_VERSION"), APP_BUILD_NUMBER)
+        });
+        if required_update_floor.is_some() && required_update_block.is_none() {
+            // The user has upgraded past the previously persisted minimum required build.
+            required_update_floor = None;
+        }
         let palette = apply_theme(&cc.egui_ctx, theme_mode);
         let logo_tex = load_logo_texture(&cc.egui_ctx);
         let installed_browsers = detect_installed_browsers();
@@ -655,8 +731,18 @@ impl PasswordManagerApp {
             quick_search_hotkey_enabled,
             quick_search_hotkey,
         );
+        let browser_bridge = if browser_extension_enabled {
+            BrowserBridgeServer::start(cc.egui_ctx.clone(), window_hwnd).ok()
+        } else {
+            None
+        };
         let hello_enrolled = has_hello_credential(&vault_path);
         let pending_hello_check = spawn_hello_availability_check();
+        let pending_update_check = if auto_check_updates {
+            Some(spawn_update_check(false))
+        } else {
+            None
+        };
 
         Self {
             vault_path,
@@ -698,6 +784,8 @@ impl PasswordManagerApp {
             sort_col: SortColumn::Title,
             sort_asc: true,
             selected_entry_id: None,
+            selected_ids: HashSet::new(),
+            selection_anchor_id: None,
             scroll_selected_into_view: false,
             reveal_preview_password: false,
             reveal_card_number: false,
@@ -762,6 +850,18 @@ impl PasswordManagerApp {
             quick_search_seen_focus: false,
             quick_search_opened_at: None,
             quick_search_feedback: None,
+            browser_extension_enabled,
+            chrome_extension_ids,
+            chrome_ext_id_input: String::new(),
+            browser_reg_status,
+            browser_bridge,
+            auto_check_updates,
+            skipped_update_version,
+            required_update_floor,
+            pending_update_check,
+            available_update_modal: None,
+            required_update_block,
+            update_status_summary: None,
         }
     }
 
@@ -774,8 +874,53 @@ impl PasswordManagerApp {
             close_to_tray: self.close_to_tray,
             quick_search_hotkey_enabled: self.quick_search_hotkey_enabled,
             quick_search_hotkey: self.quick_search_hotkey,
+            browser_extension_enabled: self.browser_extension_enabled,
+            chrome_extension_ids: self.chrome_extension_ids.clone(),
+            auto_check_updates: self.auto_check_updates,
+            skipped_update_version: self.skipped_update_version.clone(),
+            required_update_floor: self.required_update_floor.clone(),
         };
         save_app_config(&cfg);
+    }
+
+    pub(super) fn set_auto_check_updates_enabled(&mut self, enabled: bool) {
+        self.auto_check_updates = enabled;
+        self.persist_app_config();
+        if let Some(session) = &mut self.session {
+            session.data.settings.auto_check_updates = enabled;
+            let _ = self.persist_session();
+        }
+        let msg = if enabled {
+            "Automatic update checks enabled"
+        } else {
+            "Automatic update checks disabled"
+        };
+        self.show_toast(msg, ToastKind::Success);
+    }
+
+    pub(super) fn start_update_check(&mut self, manual: bool) {
+        if self.pending_update_check.is_some() {
+            return;
+        }
+        self.pending_update_check = Some(spawn_update_check(manual));
+    }
+
+    pub(super) fn skip_update_version(&mut self, version: &str) {
+        self.skipped_update_version = Some(version.to_owned());
+        self.available_update_modal = None;
+        self.persist_app_config();
+        self.show_toast(format!("Skipped v{version} reminder"), ToastKind::Info);
+    }
+
+    pub(super) fn request_app_exit(&mut self, ctx: &egui::Context) {
+        self.allow_app_exit = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        if self.hidden_in_tray {
+            if let Some(hwnd) = self.window_hwnd {
+                wake_hidden_window(hwnd);
+            }
+        }
+        ctx.request_repaint();
     }
 
     fn set_active_vault_path(&mut self, new_path: PathBuf) {
@@ -1227,6 +1372,105 @@ impl PasswordManagerApp {
         });
     }
 
+    pub(super) fn request_bulk_trash_records(&mut self, ids: Vec<String>) {
+        if ids.is_empty() {
+            return;
+        }
+        if ids.len() == 1 {
+            if let Some(id) = ids.first() {
+                self.request_trash_record(id);
+            }
+            return;
+        }
+        self.pending_delete = Some(PendingDeleteConfirm::MoveRecordsToTrash { ids });
+    }
+
+    pub(super) fn request_bulk_delete_records_forever(&mut self, ids: Vec<String>) {
+        if ids.is_empty() {
+            return;
+        }
+        if ids.len() == 1 {
+            if let Some(id) = ids.first() {
+                self.request_delete_record_forever(id);
+            }
+            return;
+        }
+        self.pending_delete = Some(PendingDeleteConfirm::DeleteRecordsForever { ids });
+    }
+
+    pub(super) fn bulk_move_category(&mut self, ids: &[String], category: &str) {
+        if ids.is_empty() {
+            return;
+        }
+        let moved = self
+            .session
+            .as_mut()
+            .map_or(0, |s| s.data.move_entries_to_category(ids, category));
+        self.selected_ids.clear();
+        self.selection_anchor_id = None;
+        if moved > 0 {
+            if self.persist_session() {
+                let noun = if moved == 1 { "item" } else { "items" };
+                self.show_toast(
+                    format!("Moved {moved} {noun} to {category}"),
+                    ToastKind::Success,
+                );
+            }
+        } else {
+            self.show_toast(
+                format!("Selected items are already in {category}"),
+                ToastKind::Info,
+            );
+        }
+    }
+
+    pub(super) fn bulk_set_favorite(&mut self, ids: &[String], favorite: bool) {
+        if ids.is_empty() {
+            return;
+        }
+        let updated = self
+            .session
+            .as_mut()
+            .map_or(0, |s| s.data.set_entries_favorite(ids, favorite));
+        self.selected_ids.clear();
+        self.selection_anchor_id = None;
+        if updated > 0 && self.persist_session() {
+            let noun = if updated == 1 { "item" } else { "items" };
+            let msg = if favorite {
+                format!("Added {updated} {noun} to favorites")
+            } else {
+                format!("Removed {updated} {noun} from favorites")
+            };
+            self.show_toast(msg, ToastKind::Success);
+        }
+    }
+
+    pub(super) fn bulk_restore_records(&mut self, ids: &[String]) {
+        if ids.is_empty() {
+            return;
+        }
+        let restored = self
+            .session
+            .as_mut()
+            .map_or(0, |s| s.data.restore_entries_from_trash(ids));
+        self.selected_ids.clear();
+        self.selection_anchor_id = None;
+        if let Some(sel) = &self.selected_entry_id {
+            if ids.iter().any(|id| id == sel) {
+                self.selected_entry_id = None;
+            }
+        }
+        if restored > 0 && self.persist_session() {
+            let noun = if restored == 1 { "item" } else { "items" };
+            self.show_toast(format!("Restored {restored} {noun}"), ToastKind::Success);
+        }
+    }
+
+    pub(super) fn clear_bulk_selection(&mut self) {
+        self.selected_ids.clear();
+        self.selection_anchor_id = None;
+    }
+
     pub(super) fn request_delete_category(&mut self, name: &str) {
         let Some(session) = &self.session else {
             return;
@@ -1514,6 +1758,9 @@ impl PasswordManagerApp {
                 self.window_hwnd = Some(hwnd);
                 self.os_monitor.set_main_hwnd(hwnd);
                 self.system_tray.set_main_hwnd(hwnd);
+                if let Some(bridge) = &self.browser_bridge {
+                    bridge.set_main_hwnd(hwnd);
+                }
             }
         }
         if self.applied_capture_protection != Some(self.screen_capture_protection) {
@@ -1527,6 +1774,276 @@ impl PasswordManagerApp {
 
     pub(super) fn hotkey_status(&self) -> HotkeyStatus {
         self.system_tray.hotkey_status()
+    }
+
+    pub(super) fn is_browser_bridge_running(&self) -> bool {
+        self.browser_bridge.is_some()
+    }
+
+    pub(super) fn set_browser_extension_enabled(&mut self, ctx: &egui::Context, enabled: bool) {
+        self.browser_extension_enabled = enabled;
+        if enabled {
+            if self.browser_bridge.is_none() {
+                match BrowserBridgeServer::start(ctx.clone(), self.window_hwnd) {
+                    Ok(server) => {
+                        self.browser_bridge = Some(server);
+                        self.show_toast("Browser extension bridge enabled", ToastKind::Success);
+                    }
+                    Err(err) => {
+                        self.browser_extension_enabled = false;
+                        self.show_toast(err, ToastKind::Error);
+                    }
+                }
+            }
+        } else {
+            self.browser_bridge = None;
+            self.show_toast("Browser extension bridge disabled", ToastKind::Info);
+        }
+        self.persist_app_config();
+        if let Some(session) = &mut self.session {
+            session.data.settings.browser_extension_enabled = self.browser_extension_enabled;
+            let _ = self.persist_session();
+        }
+    }
+
+    pub(super) fn add_chrome_extension_id(&mut self, raw_id: &str) {
+        let trimmed = raw_id.trim().to_ascii_lowercase();
+        if !is_valid_chromium_extension_id(&trimmed) {
+            self.show_toast(
+                "Extension ID must be 32 lowercase letters (a–p) from chrome://extensions or edge://extensions",
+                ToastKind::Error,
+            );
+            return;
+        }
+        if !self.chrome_extension_ids.contains(&trimmed) {
+            self.chrome_extension_ids.push(trimmed);
+            self.persist_app_config();
+            if let Some(session) = &mut self.session {
+                session.data.settings.chrome_extension_ids = self.chrome_extension_ids.clone();
+                let _ = self.persist_session();
+            }
+        }
+        self.chrome_ext_id_input.clear();
+        if self.browser_reg_status.any_registered() {
+            match register_native_messaging_hosts(&self.chrome_extension_ids) {
+                Ok(status) => {
+                    self.browser_reg_status = status;
+                    self.show_toast(
+                        "Extension ID authorized & Chrome/Edge manifest updated",
+                        ToastKind::Success,
+                    );
+                }
+                Err(err) => self.show_toast(err, ToastKind::Error),
+            }
+        } else {
+            self.show_toast(
+                "Extension ID added — click Register to install manifests",
+                ToastKind::Success,
+            );
+        }
+    }
+
+    pub(super) fn remove_chrome_extension_id(&mut self, id: &str) {
+        self.chrome_extension_ids.retain(|x| x != id);
+        self.persist_app_config();
+        if let Some(session) = &mut self.session {
+            session.data.settings.chrome_extension_ids = self.chrome_extension_ids.clone();
+            let _ = self.persist_session();
+        }
+        if self.browser_reg_status.any_registered() {
+            if let Ok(status) = register_native_messaging_hosts(&self.chrome_extension_ids) {
+                self.browser_reg_status = status;
+            }
+        }
+    }
+
+    pub(super) fn register_browser_extension_hosts(&mut self, ctx: &egui::Context) {
+        if !self.chrome_ext_id_input.trim().is_empty() {
+            let pending = self.chrome_ext_id_input.clone();
+            if is_valid_chromium_extension_id(&pending.trim().to_ascii_lowercase()) {
+                self.add_chrome_extension_id(&pending);
+            }
+        }
+        match register_native_messaging_hosts(&self.chrome_extension_ids) {
+            Ok(status) => {
+                self.browser_reg_status = status;
+                if !self.browser_extension_enabled {
+                    self.set_browser_extension_enabled(ctx, true);
+                }
+                self.show_toast(
+                    "Native Messaging registered for Chrome, Edge & Firefox",
+                    ToastKind::Success,
+                );
+            }
+            Err(err) => {
+                self.show_toast(err, ToastKind::Error);
+            }
+        }
+    }
+
+    pub(super) fn unregister_browser_extension_hosts(&mut self) {
+        match unregister_native_messaging_hosts() {
+            Ok(status) => {
+                self.browser_reg_status = status;
+                self.show_toast("Native Messaging hosts unregistered", ToastKind::Info);
+            }
+            Err(err) => {
+                self.show_toast(err, ToastKind::Error);
+            }
+        }
+    }
+
+    fn poll_browser_bridge_requests(&mut self) {
+        let mut pending = Vec::new();
+        if let Some(bridge) = &self.browser_bridge {
+            while let Some(req) = bridge.try_recv() {
+                pending.push(req);
+            }
+        }
+
+        for mut incoming in pending {
+            let response = self.handle_extension_request(&incoming.request);
+            incoming.request.zeroize();
+            let _ = incoming.reply_tx.send(response);
+        }
+    }
+
+    fn handle_extension_request(&mut self, request: &ExtensionRequest) -> ExtensionResponse {
+        if self.required_update_block.is_some() {
+            return ExtensionResponse::err(
+                "update_required",
+                "A required MyPassKey update must be installed before using the app.",
+            );
+        }
+        match request {
+            ExtensionRequest::Ping => {
+                let vault_name = self
+                    .vault_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("vault.mpk")
+                    .to_owned();
+                ExtensionResponse::ok(ResponsePayload::Pong {
+                    protocol_version: PROTOCOL_VERSION,
+                    app_version: env!("CARGO_PKG_VERSION").to_owned(),
+                    unlocked: self.session.is_some(),
+                    vault_name,
+                })
+            }
+            ExtensionRequest::GeneratePassword => {
+                let password = generate_password(&self.generator_opts);
+                ExtensionResponse::ok(ResponsePayload::GeneratedPassword { password })
+            }
+            ExtensionRequest::GetMatches { url } => {
+                let Some(session) = &self.session else {
+                    return ExtensionResponse::err(
+                        "vault_locked",
+                        "MyPassKey vault is locked. Unlock MyPassKey to access logins.",
+                    );
+                };
+                match match_entries_for_url(&session.data, url) {
+                    Some((host, matches)) => {
+                        ExtensionResponse::ok(ResponsePayload::Matches { host, matches })
+                    }
+                    None => ExtensionResponse::err(
+                        "unsupported_url",
+                        "Autofill is only available on http:// and https:// pages.",
+                    ),
+                }
+            }
+            ExtensionRequest::GetCredential { id, url } => {
+                let Some(session) = &self.session else {
+                    return ExtensionResponse::err(
+                        "vault_locked",
+                        "MyPassKey vault is locked. Unlock MyPassKey to autofill.",
+                    );
+                };
+                match resolve_credential_for_url(&session.data, id, url) {
+                    Some(credential) => {
+                        self.last_activity = Instant::now();
+                        ExtensionResponse::ok(ResponsePayload::Credential { credential })
+                    }
+                    None => ExtensionResponse::err(
+                        "not_found",
+                        "No matching login found for this website.",
+                    ),
+                }
+            }
+            ExtensionRequest::CheckSaved {
+                url,
+                username,
+                password,
+            } => {
+                let Some(session) = &self.session else {
+                    return ExtensionResponse::err("vault_locked", "MyPassKey vault is locked.");
+                };
+                match check_saved_login(&session.data, url, username, password) {
+                    Some((status, host, existing_id, existing_title)) => {
+                        ExtensionResponse::ok(ResponsePayload::CheckSavedResult {
+                            status,
+                            host,
+                            existing_id,
+                            existing_title,
+                        })
+                    }
+                    None => ExtensionResponse::err(
+                        "invalid_input",
+                        "Cannot check credentials for this page.",
+                    ),
+                }
+            }
+            ExtensionRequest::SaveLogin {
+                url,
+                title,
+                username,
+                password,
+            } => {
+                if self.has_blocking_crypto_task() {
+                    return ExtensionResponse::err(
+                        "busy",
+                        "MyPassKey is busy with another vault operation. Try again shortly.",
+                    );
+                }
+                let Some(session) = &mut self.session else {
+                    return ExtensionResponse::err(
+                        "vault_locked",
+                        "MyPassKey vault is locked. Unlock MyPassKey to save logins.",
+                    );
+                };
+                match upsert_browser_login(&mut session.data, url, title, username, password) {
+                    Ok((outcome, id, saved_title)) => {
+                        self.last_activity = Instant::now();
+                        if outcome != SaveLoginOutcome::AlreadySaved {
+                            self.breach_counts.remove(&id);
+                            if !self.persist_session() {
+                                return ExtensionResponse::err(
+                                    "save_failed",
+                                    "Failed to write encrypted vault to disk.",
+                                );
+                            }
+                            let msg = match outcome {
+                                SaveLoginOutcome::Created => {
+                                    format!("Saved \"{saved_title}\" from browser")
+                                }
+                                SaveLoginOutcome::Updated => {
+                                    format!("Updated \"{saved_title}\" password from browser")
+                                }
+                                SaveLoginOutcome::AlreadySaved => String::new(),
+                            };
+                            if !msg.is_empty() {
+                                self.show_toast(msg, ToastKind::Success);
+                            }
+                        }
+                        ExtensionResponse::ok(ResponsePayload::SaveResult {
+                            outcome,
+                            id,
+                            title: saved_title,
+                        })
+                    }
+                    Err(err) => ExtensionResponse::err("invalid_input", err),
+                }
+            }
+        }
     }
 
     pub(super) fn set_minimize_to_tray_enabled(&mut self, enabled: bool) {
@@ -1714,6 +2231,10 @@ impl PasswordManagerApp {
         ctx: &egui::Context,
         prev_foreground: Option<isize>,
     ) {
+        if self.required_update_block.is_some() {
+            self.restore_from_tray(ctx);
+            return;
+        }
         if self.quick_search_active {
             self.dismiss_quick_search(ctx);
         } else {
@@ -2045,6 +2566,8 @@ impl PasswordManagerApp {
         }
         self.kind_filter = None;
         self.selected_entry_id = None;
+        self.selected_ids.clear();
+        self.selection_anchor_id = None;
         self.reset_detail_view_state();
         self.pending_delete = None;
         self.confirm_empty_bin = false;
@@ -2101,6 +2624,9 @@ impl PasswordManagerApp {
         let chosen_close_to_tray = self.close_to_tray;
         let chosen_hk_enabled = self.quick_search_hotkey_enabled;
         let chosen_hk = self.quick_search_hotkey;
+        let chosen_ext_enabled = self.browser_extension_enabled;
+        let chosen_ext_ids = self.chrome_extension_ids.clone();
+        let chosen_auto_updates = self.auto_check_updates;
         let (tx, rx) = mpsc::channel();
 
         std::thread::spawn(move || {
@@ -2112,6 +2638,9 @@ impl PasswordManagerApp {
                 session.data.settings.close_to_tray = chosen_close_to_tray;
                 session.data.settings.quick_search_hotkey_enabled = chosen_hk_enabled;
                 session.data.settings.quick_search_hotkey = chosen_hk;
+                session.data.settings.browser_extension_enabled = chosen_ext_enabled;
+                session.data.settings.chrome_extension_ids = chosen_ext_ids;
+                session.data.settings.auto_check_updates = chosen_auto_updates;
                 let _ = save_session(&path, &session);
                 session
             });
@@ -2193,6 +2722,11 @@ impl PasswordManagerApp {
         self.close_to_tray = session.data.settings.close_to_tray;
         self.quick_search_hotkey_enabled = session.data.settings.quick_search_hotkey_enabled;
         self.quick_search_hotkey = session.data.settings.quick_search_hotkey;
+        self.auto_check_updates = session.data.settings.auto_check_updates;
+        if !session.data.settings.chrome_extension_ids.is_empty() {
+            self.chrome_extension_ids =
+                normalize_chromium_extension_ids(&session.data.settings.chrome_extension_ids);
+        }
         self.system_tray
             .update_hotkey(self.quick_search_hotkey_enabled, self.quick_search_hotkey);
         self.applied_capture_protection = None;
@@ -2266,6 +2800,68 @@ impl PasswordManagerApp {
     }
 
     fn poll_background_tasks(&mut self, ctx: &egui::Context) {
+        if let Some(task) = &self.pending_update_check {
+            ctx.request_repaint_after(Duration::from_millis(80));
+            if let Ok(result) = task.rx.try_recv() {
+                let manual = task.manual;
+                self.pending_update_check = None;
+                match result {
+                    Ok(UpdateCheckOutcome::UpToDate) => {
+                        let had_floor = self.required_update_floor.is_some();
+                        self.required_update_floor = None;
+                        self.required_update_block = None;
+                        if had_floor {
+                            self.persist_app_config();
+                        }
+                        self.update_status_summary = Some(format!(
+                            "Up to date (v{} · build {})",
+                            env!("CARGO_PKG_VERSION"),
+                            APP_BUILD_NUMBER
+                        ));
+                        if manual {
+                            self.show_toast("MyPassKey is up to date", ToastKind::Success);
+                        }
+                    }
+                    Ok(UpdateCheckOutcome::UpdateAvailable(info)) => {
+                        let info = *info;
+                        if info.urgency == UpdateUrgency::Required {
+                            self.required_update_floor = Some(info.to_required_floor());
+                            self.persist_app_config();
+                            self.available_update_modal = None;
+                            if self.session.is_some() && !self.has_blocking_crypto_task() {
+                                self.lock_vault(None);
+                            }
+                            if self.quick_search_active {
+                                self.expand_quick_search_to_main(ctx, None);
+                            } else if self.hidden_in_tray {
+                                self.restore_from_tray(ctx);
+                            }
+                            self.update_status_summary =
+                                Some(format!("Required update: v{}", info.latest_version));
+                            self.required_update_block = Some(info);
+                        } else {
+                            self.update_status_summary = Some(format!(
+                                "Update available: v{} (build {})",
+                                info.latest_version, info.latest_build
+                            ));
+                            let skipped = self.skipped_update_version.as_deref()
+                                == Some(info.latest_version.as_str());
+                            if manual || !skipped {
+                                self.available_update_modal = Some(info);
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        self.update_status_summary =
+                            Some("Could not check for updates (offline)".to_owned());
+                        if manual {
+                            self.show_toast(err.to_string(), ToastKind::Error);
+                        }
+                    }
+                }
+            }
+        }
+
         if let Some(task) = &self.pending_hello_check {
             ctx.request_repaint_after(Duration::from_millis(50));
             if let Ok(avail) = task.rx.try_recv() {
@@ -2544,25 +3140,29 @@ impl PasswordManagerApp {
             return;
         }
 
-        let (ctrl_k, ctrl_n, ctrl_l, ctrl_s, esc, enter, key_up, key_down) = ctx.input(|i| {
-            let cmd = i.modifiers.command;
-            (
-                cmd && (i.key_pressed(Key::K) || i.key_pressed(Key::F)),
-                cmd && i.key_pressed(Key::N),
-                cmd && i.key_pressed(Key::L),
-                cmd && i.key_pressed(Key::S),
-                i.key_pressed(Key::Escape),
-                i.key_pressed(Key::Enter) && i.modifiers == Modifiers::NONE,
-                i.key_pressed(Key::ArrowUp) && i.modifiers == Modifiers::NONE,
-                i.key_pressed(Key::ArrowDown) && i.modifiers == Modifiers::NONE,
-            )
-        });
+        let (ctrl_k, ctrl_n, ctrl_l, ctrl_s, ctrl_a, del_key, esc, enter, key_up, key_down) = ctx
+            .input(|i| {
+                let cmd = i.modifiers.command;
+                (
+                    cmd && (i.key_pressed(Key::K) || i.key_pressed(Key::F)),
+                    cmd && i.key_pressed(Key::N),
+                    cmd && i.key_pressed(Key::L),
+                    cmd && i.key_pressed(Key::S),
+                    cmd && i.key_pressed(Key::A),
+                    i.key_pressed(Key::Delete) && i.modifiers == Modifiers::NONE,
+                    i.key_pressed(Key::Escape),
+                    i.key_pressed(Key::Enter) && i.modifiers == Modifiers::NONE,
+                    i.key_pressed(Key::ArrowUp) && i.modifiers == Modifiers::NONE,
+                    i.key_pressed(Key::ArrowDown) && i.modifiers == Modifiers::NONE,
+                )
+            });
 
         let any_modal = self.editor_form.is_some()
             || self.viewing_entry_id.is_some()
             || self.export_modal.is_some()
             || self.import_modal.is_some()
             || self.pending_delete.is_some()
+            || self.available_update_modal.is_some()
             || self.show_settings_modal
             || self.show_generator_modal;
 
@@ -2587,9 +3187,37 @@ impl PasswordManagerApp {
         if ctrl_s && self.editor_form.is_some() {
             self.commit_entry_form();
         }
+        if ctrl_a
+            && !any_modal
+            && !self.search_dropdown_open
+            && !ctx.wants_keyboard_input()
+            && !filtered_ids.is_empty()
+        {
+            self.selected_ids = filtered_ids.iter().cloned().collect();
+            self.selection_anchor_id = filtered_ids.first().cloned();
+        }
+        if del_key
+            && !any_modal
+            && !self.search_dropdown_open
+            && !ctx.wants_keyboard_input()
+            && !self.selected_ids.is_empty()
+        {
+            let ids: Vec<String> = filtered_ids
+                .iter()
+                .filter(|id| self.selected_ids.contains(*id))
+                .cloned()
+                .collect();
+            if self.filter == CategoryFilter::RecycleBin {
+                self.request_bulk_delete_records_forever(ids);
+            } else {
+                self.request_bulk_trash_records(ids);
+            }
+        }
         if esc {
             if self.pending_delete.is_some() {
                 self.pending_delete = None;
+            } else if self.available_update_modal.is_some() {
+                self.available_update_modal = None;
             } else if self.editor_form.is_some() {
                 self.close_editor();
             } else if self.export_modal.is_some() && self.pending_export.is_none() {
@@ -2606,6 +3234,8 @@ impl PasswordManagerApp {
                 self.change_pw_form.clear_secure();
             } else if self.drawer_open {
                 self.drawer_open = false;
+            } else if !self.selected_ids.is_empty() {
+                self.clear_bulk_selection();
             } else if self.search_dropdown_open || !self.search_query.is_empty() {
                 self.search_dropdown_open = false;
                 self.search_query.clear();
@@ -2708,6 +3338,9 @@ impl PasswordManagerApp {
                     CategoryFilter::Reused => !e.is_deleted() && self.health.reuse_count(&e.id) > 0,
                     CategoryFilter::Stale => !e.is_deleted() && self.health.is_stale(&e.id),
                     CategoryFilter::Breached => !e.is_deleted() && self.health.is_breached(&e.id),
+                    CategoryFilter::Duplicates => {
+                        !e.is_deleted() && self.health.duplicate_count(&e.id) > 0
+                    }
                 };
                 let matches_kind = self.kind_filter.map_or(true, |kind| e.item_kind == kind);
                 matches_scope && matches_kind
@@ -2859,6 +3492,14 @@ impl PasswordManagerApp {
             self.reset_detail_view_state();
         }
         let filtered_ids: Vec<String> = filtered.iter().map(|e| e.id.clone()).collect();
+        if !self.selected_ids.is_empty() {
+            let visible_set: HashSet<&str> = filtered_ids.iter().map(String::as_str).collect();
+            self.selected_ids
+                .retain(|id| visible_set.contains(id.as_str()));
+            if self.selected_ids.is_empty() {
+                self.selection_anchor_id = None;
+            }
+        }
         self.handle_global_shortcuts(ctx, &filtered_ids);
         if self.session.is_none() {
             return;
@@ -2884,6 +3525,7 @@ impl PasswordManagerApp {
             || self.export_modal.is_some()
             || self.import_modal.is_some()
             || self.pending_delete.is_some()
+            || self.available_update_modal.is_some()
             || self.show_generator_modal
             || self.show_settings_modal;
 
@@ -3034,6 +3676,7 @@ impl eframe::App for PasswordManagerApp {
         }
         self.record_normal_window_geometry(ctx);
         self.handle_tray_and_window_lifecycle(ctx);
+        self.poll_browser_bridge_requests();
         self.check_os_security_events(ctx);
         self.poll_background_tasks(ctx);
         self.track_inactivity(ctx);
@@ -3045,6 +3688,12 @@ impl eframe::App for PasswordManagerApp {
         }
 
         let palette = self.ensure_theme(ctx);
+
+        if self.required_update_block.is_some() {
+            self.render_required_update_gate(ctx, &palette);
+            self.render_toast(ctx, &palette);
+            return;
+        }
 
         if self.quick_search_active {
             self.render_quick_search_overlay(ctx, &palette);
@@ -3058,6 +3707,9 @@ impl eframe::App for PasswordManagerApp {
             self.render_main_workspace(ctx, &palette);
         }
 
+        if self.splash.is_none() {
+            self.render_update_available_modal(ctx, &palette);
+        }
         self.render_splash_overlay(ctx, &palette);
         self.render_toast(ctx, &palette);
     }
@@ -3069,4 +3721,15 @@ fn spawn_hello_availability_check() -> PendingHelloCheck {
         let _ = tx.send(check_hello_availability());
     });
     PendingHelloCheck { rx }
+}
+
+fn spawn_update_check(manual: bool) -> PendingUpdateCheck {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(check_for_updates(
+            env!("CARGO_PKG_VERSION"),
+            APP_BUILD_NUMBER,
+        ));
+    });
+    PendingUpdateCheck { manual, rx }
 }

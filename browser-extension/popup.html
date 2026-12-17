@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MyPassKey</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img src="icons/icon-32.png" alt="MyPassKey" width="22" height="22">
+      <span>MyPassKey</span>
+    </div>
+    <span id="status-pill" class="pill pill-muted">Connecting…</span>
+  </header>
+
+  <main id="app">
+    <section id="pending-save-card" class="card card-accent hidden">
+      <div class="card-title" id="pending-title">Save login to MyPassKey?</div>
+      <div class="meta-line" id="pending-meta"></div>
+      <div class="row-actions">
+        <button id="btn-pending-save" class="btn btn-primary" type="button">Save</button>
+        <button id="btn-pending-dismiss" class="btn btn-ghost" type="button">Dismiss</button>
+      </div>
+    </section>
+
+    <section id="error-box" class="alert hidden"></section>
+
+    <section id="matches-section" class="hidden">
+      <div class="section-header">
+        <span id="host-label" class="eyebrow">MATCHING LOGINS</span>
+        <span id="match-count" class="muted"></span>
+      </div>
+      <div id="matches-list" class="matches-list"></div>
+      <div id="empty-matches" class="empty hidden">
+        No saved logins match this site yet.
+      </div>
+    </section>
+
+    <section id="tools-section" class="tools hidden">
+      <div class="row-actions">
+        <button id="btn-gen" class="btn btn-secondary flex-1" type="button">Generate password</button>
+        <button id="btn-toggle-add" class="btn btn-secondary flex-1" type="button">Save login</button>
+      </div>
+
+      <div id="gen-box" class="card hidden">
+        <div class="eyebrow">GENERATED PASSWORD</div>
+        <div id="gen-value" class="mono-box"></div>
+        <div class="row-actions">
+          <button id="btn-gen-copy" class="btn btn-primary" type="button">Copy</button>
+          <button id="btn-gen-regen" class="btn btn-ghost" type="button">Regenerate</button>
+        </div>
+      </div>
+
+      <form id="add-form" class="card hidden">
+        <div class="eyebrow">SAVE LOGIN FOR THIS SITE</div>
+        <input id="add-title" class="input" type="text" placeholder="Title (e.g. GitHub)" autocomplete="off">
+        <input id="add-user" class="input" type="text" placeholder="Username or email" autocomplete="off">
+        <input id="add-pass" class="input" type="password" placeholder="Password" autocomplete="new-password">
+        <div class="row-actions">
+          <button class="btn btn-primary" type="submit">Save to vault</button>
+          <button id="btn-add-cancel" class="btn btn-ghost" type="button">Cancel</button>
+        </div>
+      </form>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span id="toast" class="toast">Encrypted locally · Native Messaging</span>
+  </footer>
+
+  <script src="popup.js"></script>
+</body>
+</html>

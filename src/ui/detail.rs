@@ -758,130 +758,162 @@ impl PasswordManagerApp {
         }
 
         // ---- Security insights --------------------------------------------
-        if !is_trashed && entry.item_kind.checks_password_health() && !entry.password.is_empty() {
+        let dup_count = self.health.duplicate_count(&entry.id);
+        let show_pw_health = entry.item_kind.checks_password_health() && !entry.password.is_empty();
+        if !is_trashed && (show_pw_health || dup_count > 0) {
             ui.add_space(14.0);
             card(p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 eyebrow(ui, "Security", p);
                 ui.add_space(10.0);
 
-                let strength = evaluate_strength(&entry.password);
-                if let Some(&count) = self.breach_counts.get(&entry.id) {
-                    if count > 0 {
-                        let b_title = format!("Exposed in data breaches ({count} times)");
+                if show_pw_health {
+                    let strength = evaluate_strength(&entry.password);
+                    if let Some(&count) = self.breach_counts.get(&entry.id) {
+                        if count > 0 {
+                            let b_title = format!("Exposed in data breaches ({count} times)");
+                            insight_row(
+                                ui,
+                                p,
+                                Tone::Danger,
+                                Icon::Alert,
+                                &b_title,
+                                "This password appeared in public data breaches (HIBP). Change it immediately.",
+                            );
+                            ui.add_space(10.0);
+                        }
+                    } else if self.breach_checked_once {
                         insight_row(
                             ui,
                             p,
-                            Tone::Danger,
-                            Icon::Alert,
-                            &b_title,
-                            "This password appeared in public data breaches (HIBP). Change it immediately.",
+                            Tone::Success,
+                            Icon::ShieldCheck,
+                            "Not found in known breaches",
+                            "Verified via opt-in HIBP k-Anonymity check (password stayed local).",
                         );
                         ui.add_space(10.0);
                     }
-                } else if self.breach_checked_once {
-                    insight_row(
-                        ui,
-                        p,
-                        Tone::Success,
-                        Icon::ShieldCheck,
-                        "Not found in known breaches",
-                        "Verified via opt-in HIBP k-Anonymity check (password stayed local).",
-                    );
-                    ui.add_space(10.0);
-                }
-                let pattern_hint = strength.warnings.first().copied();
-                let (tone, icon, title, desc): (Tone, Icon, &str, String) = match strength.level {
-                    StrengthLevel::VeryWeak | StrengthLevel::Weak => (
-                        Tone::Danger,
-                        Icon::Alert,
-                        "Weak password",
-                        pattern_hint.map_or_else(
-                            || {
-                                "Easy to guess. Generate a new random password for this account."
-                                    .to_owned()
-                            },
-                            |w| format!("{w}. Generate a new random password for this account."),
+                    let pattern_hint = strength.warnings.first().copied();
+                    let (tone, icon, title, desc): (Tone, Icon, &str, String) = match strength.level
+                    {
+                        StrengthLevel::VeryWeak | StrengthLevel::Weak => (
+                            Tone::Danger,
+                            Icon::Alert,
+                            "Weak password",
+                            pattern_hint.map_or_else(
+                                || {
+                                    "Easy to guess. Generate a new random password for this account."
+                                        .to_owned()
+                                },
+                                |w| {
+                                    format!(
+                                        "{w}. Generate a new random password for this account."
+                                    )
+                                },
+                            ),
                         ),
-                    ),
-                    StrengthLevel::Fair => (
-                        Tone::Warning,
-                        Icon::Alert,
-                        "Fair password",
-                        pattern_hint.map_or_else(
-                            || {
-                                "Adding length or symbols would make it much harder to crack."
-                                    .to_owned()
-                            },
-                            |w| format!("{w}. Adding length or avoiding patterns improves safety."),
+                        StrengthLevel::Fair => (
+                            Tone::Warning,
+                            Icon::Alert,
+                            "Fair password",
+                            pattern_hint.map_or_else(
+                                || {
+                                    "Adding length or symbols would make it much harder to crack."
+                                        .to_owned()
+                                },
+                                |w| {
+                                    format!(
+                                        "{w}. Adding length or avoiding patterns improves safety."
+                                    )
+                                },
+                            ),
                         ),
-                    ),
-                    _ => (
-                        Tone::Success,
-                        Icon::ShieldCheck,
-                        "Strong password",
-                        "Long and varied enough to resist dictionary and brute-force attacks."
-                            .to_owned(),
-                    ),
-                };
-                insight_row(ui, p, tone, icon, title, &desc);
+                        _ => (
+                            Tone::Success,
+                            Icon::ShieldCheck,
+                            "Strong password",
+                            "Long and varied enough to resist dictionary and brute-force attacks."
+                                .to_owned(),
+                        ),
+                    };
+                    insight_row(ui, p, tone, icon, title, &desc);
 
-                ui.add_space(10.0);
-                let reuse = self.health.reuse_count(&entry.id);
-                if reuse > 0 {
-                    let title = if reuse == 1 {
-                        "Reused in 1 other item".to_owned()
+                    ui.add_space(10.0);
+                    let reuse = self.health.reuse_count(&entry.id);
+                    if reuse > 0 {
+                        let title = if reuse == 1 {
+                            "Reused in 1 other item".to_owned()
+                        } else {
+                            format!("Reused in {reuse} other items")
+                        };
+                        insight_row(
+                            ui,
+                            p,
+                            Tone::Warning,
+                            Icon::Repeat,
+                            &title,
+                            "If one site is breached, every account sharing this password is exposed.",
+                        );
                     } else {
-                        format!("Reused in {reuse} other items")
+                        insight_row(
+                            ui,
+                            p,
+                            Tone::Success,
+                            Icon::Check,
+                            "Unique password",
+                            "Not used by any other item in this vault.",
+                        );
+                    }
+
+                    if let Some(age_days) = entry.password_age_days() {
+                        ui.add_space(10.0);
+                        if entry.is_password_stale() {
+                            let age_title = format!("Old password ({age_days} days)");
+                            insight_row(
+                                ui,
+                                p,
+                                Tone::Warning,
+                                Icon::Clock,
+                                &age_title,
+                                "Unchanged for over a year. Consider rotating it for better security.",
+                            );
+                        } else {
+                            let fresh_desc = if age_days == 0 {
+                                "Updated today.".to_owned()
+                            } else if age_days == 1 {
+                                "Updated 1 day ago.".to_owned()
+                            } else {
+                                format!("Last changed {age_days} days ago.")
+                            };
+                            insight_row(
+                                ui,
+                                p,
+                                Tone::Success,
+                                Icon::Clock,
+                                "Password age healthy",
+                                &fresh_desc,
+                            );
+                        }
+                    }
+                }
+
+                if dup_count > 0 {
+                    if show_pw_health {
+                        ui.add_space(10.0);
+                    }
+                    let dup_title = if dup_count == 1 {
+                        "Duplicate account (1 other item)".to_owned()
+                    } else {
+                        format!("Duplicate account ({dup_count} other items)")
                     };
                     insight_row(
                         ui,
                         p,
                         Tone::Warning,
-                        Icon::Repeat,
-                        &title,
-                        "If one site is breached, every account sharing this password is exposed.",
+                        Icon::Copy,
+                        &dup_title,
+                        "Shares the same website and username with another entry. Review and remove redundant duplicates.",
                     );
-                } else {
-                    insight_row(
-                        ui,
-                        p,
-                        Tone::Success,
-                        Icon::Check,
-                        "Unique password",
-                        "Not used by any other item in this vault.",
-                    );
-                }
-
-                if let Some(age_days) = entry.password_age_days() {
-                    ui.add_space(10.0);
-                    if entry.is_password_stale() {
-                        let age_title = format!("Old password ({age_days} days)");
-                        insight_row(
-                            ui,
-                            p,
-                            Tone::Warning,
-                            Icon::Clock,
-                            &age_title,
-                            "Unchanged for over a year. Consider rotating it for better security.",
-                        );
-                    } else {
-                        let fresh_desc = if age_days == 0 {
-                            "Updated today.".to_owned()
-                        } else if age_days == 1 {
-                            "Updated 1 day ago.".to_owned()
-                        } else {
-                            format!("Last changed {age_days} days ago.")
-                        };
-                        insight_row(
-                            ui,
-                            p,
-                            Tone::Success,
-                            Icon::Clock,
-                            "Password age healthy",
-                            &fresh_desc,
-                        );
-                    }
                 }
             });
         }

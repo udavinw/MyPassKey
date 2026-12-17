@@ -1,5 +1,7 @@
 //! Core data models for encrypted vault contents, settings, categories, and 30-day Recycle Bin.
 
+use std::collections::{HashMap, HashSet};
+
 use chrono::{Local, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -118,6 +120,15 @@ pub struct VaultSettings {
     /// Chosen global hotkey combination for the Quick-Search overlay.
     #[serde(default)]
     pub quick_search_hotkey: QuickSearchHotkey,
+    /// Enable the local authenticated Native Messaging bridge for Chrome, Edge, and Firefox extensions.
+    #[serde(default)]
+    pub browser_extension_enabled: bool,
+    /// Authorized 32-character Chromium (Chrome / Edge) extension IDs written into the native manifest.
+    #[serde(default)]
+    pub chrome_extension_ids: Vec<String>,
+    /// Automatically check for new MyPassKey releases and required security builds on startup.
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
 }
 
 const fn default_auto_lock_minutes() -> u32 {
@@ -146,6 +157,9 @@ impl Default for VaultSettings {
             close_to_tray: false,
             quick_search_hotkey_enabled: true,
             quick_search_hotkey: QuickSearchHotkey::default(),
+            browser_extension_enabled: false,
+            chrome_extension_ids: Vec::new(),
+            auto_check_updates: true,
         }
     }
 }
@@ -547,6 +561,20 @@ impl PasswordEntry {
         self.deleted_at.is_some()
     }
 
+    /// Canonical `(url_host, username_lower)` key used to detect duplicate accounts
+    /// across active entries. Returns `None` if deleted or if either URL or username is empty.
+    pub fn duplicate_account_key(&self) -> Option<(String, String)> {
+        if self.is_deleted() {
+            return None;
+        }
+        let user = self.username.trim().to_lowercase();
+        if user.is_empty() {
+            return None;
+        }
+        let host = normalized_url_host(&self.url)?;
+        Some((host, user))
+    }
+
     /// Days remaining before permanent automatic deletion (`0..=30`).
     pub fn days_until_purge(&self, now_ts: i64) -> i64 {
         let Some(del_ts) = self.deleted_at else {
@@ -752,6 +780,131 @@ impl VaultData {
         removed_count
     }
 
+    /// Moves all active entries matching `ids` into `category` (resolving existing category casing).
+    /// Returns the number of entries whose category changed.
+    pub fn move_entries_to_category(&mut self, ids: &[String], category: &str) -> usize {
+        let target_cat = self
+            .categories
+            .iter()
+            .find(|c| c.eq_ignore_ascii_case(category))
+            .cloned();
+        let Some(target_cat) = target_cat else {
+            return 0;
+        };
+        let id_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let mut moved = 0usize;
+        for entry in &mut self.entries {
+            if !entry.is_deleted()
+                && id_set.contains(entry.id.as_str())
+                && !entry.category.eq_ignore_ascii_case(&target_cat)
+            {
+                entry.category.clone_from(&target_cat);
+                entry.touch();
+                moved += 1;
+            }
+        }
+        moved
+    }
+
+    /// Sets `favorite` on all active entries matching `ids`.
+    /// Returns the number of entries whose favorite state changed.
+    pub fn set_entries_favorite(&mut self, ids: &[String], favorite: bool) -> usize {
+        let id_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let mut updated = 0usize;
+        for entry in &mut self.entries {
+            if !entry.is_deleted()
+                && id_set.contains(entry.id.as_str())
+                && entry.favorite != favorite
+            {
+                entry.favorite = favorite;
+                entry.touch();
+                updated += 1;
+            }
+        }
+        updated
+    }
+
+    /// Moves all active entries matching `ids` into the Recycle Bin.
+    /// Returns the number of entries moved.
+    pub fn move_entries_to_trash(&mut self, ids: &[String]) -> usize {
+        let id_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let now = Utc::now().timestamp();
+        let mut trashed = 0usize;
+        for entry in &mut self.entries {
+            if !entry.is_deleted() && id_set.contains(entry.id.as_str()) {
+                entry.deleted_at = Some(now);
+                entry.favorite = false;
+                entry.touch();
+                trashed += 1;
+            }
+        }
+        trashed
+    }
+
+    /// Restores all trashed entries matching `ids` from the Recycle Bin.
+    /// Returns the number of entries restored.
+    pub fn restore_entries_from_trash(&mut self, ids: &[String]) -> usize {
+        let id_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let fallback = self
+            .categories
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "Personal".to_owned());
+        let valid_categories = self.categories.clone();
+        let mut restored = 0usize;
+        for entry in &mut self.entries {
+            if entry.is_deleted() && id_set.contains(entry.id.as_str()) {
+                entry.deleted_at = None;
+                if !valid_categories
+                    .iter()
+                    .any(|c| c.eq_ignore_ascii_case(&entry.category))
+                {
+                    entry.category.clone_from(&fallback);
+                }
+                entry.touch();
+                restored += 1;
+            }
+        }
+        restored
+    }
+
+    /// Permanently deletes and zeroizes all entries matching `ids`.
+    /// Returns the number of entries removed.
+    pub fn permanently_delete_entries(&mut self, ids: &[String]) -> usize {
+        let id_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let mut removed_count = 0usize;
+        let mut i = 0;
+        while i < self.entries.len() {
+            if id_set.contains(self.entries[i].id.as_str()) {
+                let mut removed = self.entries.remove(i);
+                removed.zeroize();
+                removed_count += 1;
+            } else {
+                i += 1;
+            }
+        }
+        removed_count
+    }
+
+    /// Detects active entries sharing the same normalized URL host and username.
+    /// Maps each flagged entry's `id` to the number of *other* active entries matching it.
+    pub fn duplicate_entry_counts(&self) -> HashMap<String, usize> {
+        let mut groups: HashMap<(String, String), Vec<&str>> = HashMap::new();
+        for entry in &self.entries {
+            if let Some(key) = entry.duplicate_account_key() {
+                groups.entry(key).or_default().push(entry.id.as_str());
+            }
+        }
+        let mut counts = HashMap::new();
+        for ids in groups.values().filter(|ids| ids.len() > 1) {
+            let others = ids.len() - 1;
+            for id in ids {
+                counts.insert((*id).to_owned(), others);
+            }
+        }
+        counts
+    }
+
     /// Collects all distinct tags across active entries, sorted alphabetically with counts.
     pub fn tags_with_counts(&self) -> Vec<(String, usize)> {
         let mut counts: Vec<(String, usize)> = Vec::new();
@@ -793,6 +946,34 @@ impl VaultData {
             }
         }
         purged
+    }
+}
+
+/// Normalizes a saved URL into a canonical lowercase host (with non-default port if any)
+/// for duplicate URL + username detection.
+pub fn normalized_url_host(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let no_scheme = trimmed.split_once("://").map_or(trimmed, |(_, rest)| rest);
+    let authority = no_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default()
+        .trim();
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let lower = authority.to_lowercase();
+    let stripped_port = lower
+        .strip_suffix(":443")
+        .or_else(|| lower.strip_suffix(":80"))
+        .unwrap_or(&lower);
+    let host = stripped_port.strip_prefix("www.").unwrap_or(stripped_port);
+    let host = host.trim_end_matches('.');
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_owned())
     }
 }
 
@@ -1018,5 +1199,153 @@ mod tests {
         assert!(parsed.lock_on_os_lock_or_sleep);
         assert!(parsed.lock_on_minimize);
         assert!(parsed.screen_capture_protection);
+    }
+
+    #[test]
+    fn duplicate_url_username_detection_normalizes_hosts_and_ignores_trash() {
+        assert_eq!(
+            normalized_url_host("https://www.GitHub.com:443/login?next=/"),
+            Some("github.com".to_owned())
+        );
+        assert_eq!(
+            normalized_url_host("http://github.com:80/settings"),
+            Some("github.com".to_owned())
+        );
+        assert_eq!(
+            normalized_url_host("http://localhost:8080/admin"),
+            Some("localhost:8080".to_owned())
+        );
+        assert_eq!(normalized_url_host("   "), None);
+
+        let mut vault = VaultData::default();
+        let e1 = PasswordEntry::new(
+            "GitHub Personal".into(),
+            "Alice@Example.com".into(),
+            "StrongPass#111".into(),
+            "https://www.github.com/login".into(),
+            "Personal".into(),
+            String::new(),
+            false,
+        );
+        let e2 = PasswordEntry::new(
+            "GitHub Copy".into(),
+            " alice@example.com ".into(),
+            "DifferentPass#222".into(),
+            "http://github.com/settings".into(),
+            "Work".into(),
+            String::new(),
+            false,
+        );
+        let e3 = PasswordEntry::new(
+            "GitHub Other User".into(),
+            "bob@example.com".into(),
+            "AnotherPass#333".into(),
+            "https://github.com".into(),
+            "Work".into(),
+            String::new(),
+            false,
+        );
+        let e4 = PasswordEntry::new(
+            "GitHub Subdomain".into(),
+            "alice@example.com".into(),
+            "SubPass#444".into(),
+            "https://gist.github.com".into(),
+            "Work".into(),
+            String::new(),
+            false,
+        );
+        let mut trashed = PasswordEntry::new(
+            "Old GitHub".into(),
+            "alice@example.com".into(),
+            "Trashed#555".into(),
+            "https://github.com".into(),
+            "Personal".into(),
+            String::new(),
+            false,
+        );
+        trashed.deleted_at = Some(1_800_000_000);
+
+        let id1 = e1.id.clone();
+        let id2 = e2.id.clone();
+        let id3 = e3.id.clone();
+        let id4 = e4.id.clone();
+        let trashed_id = trashed.id.clone();
+        vault.entries.extend([e1, e2, e3, e4, trashed]);
+
+        let dups = vault.duplicate_entry_counts();
+        assert_eq!(dups.get(&id1), Some(&1));
+        assert_eq!(dups.get(&id2), Some(&1));
+        assert!(!dups.contains_key(&id3));
+        assert!(!dups.contains_key(&id4));
+        assert!(!dups.contains_key(&trashed_id));
+    }
+
+    #[test]
+    fn bulk_category_move_favorite_trash_restore_and_delete() {
+        let mut vault = VaultData::default();
+        let e1 = PasswordEntry::new(
+            "Item 1".into(),
+            "u1".into(),
+            "p1".into(),
+            "https://a.example".into(),
+            "Personal".into(),
+            String::new(),
+            false,
+        );
+        let e2 = PasswordEntry::new(
+            "Item 2".into(),
+            "u2".into(),
+            "p2".into(),
+            "https://b.example".into(),
+            "Personal".into(),
+            String::new(),
+            true,
+        );
+        let e3 = PasswordEntry::new(
+            "Item 3".into(),
+            "u3".into(),
+            "p3".into(),
+            "https://c.example".into(),
+            "Work".into(),
+            String::new(),
+            false,
+        );
+        let id1 = e1.id.clone();
+        let id2 = e2.id.clone();
+        let id3 = e3.id.clone();
+        vault.entries.extend([e1, e2, e3]);
+
+        // Batch move to Work (e3 is already in Work, so only e1 and e2 change)
+        let moved =
+            vault.move_entries_to_category(&[id1.clone(), id2.clone(), id3.clone()], "work");
+        assert_eq!(moved, 2);
+        assert!(vault.entries.iter().all(|e| e.category == "Work"));
+
+        // Batch favorite ON (e2 already favorited, so only e1 changes)
+        let fav_on = vault.set_entries_favorite(&[id1.clone(), id2.clone()], true);
+        assert_eq!(fav_on, 1);
+        assert!(vault.entries[0].favorite && vault.entries[1].favorite);
+
+        // Batch favorite OFF
+        let fav_off = vault.set_entries_favorite(&[id1.clone(), id2.clone()], false);
+        assert_eq!(fav_off, 2);
+        assert!(!vault.entries[0].favorite && !vault.entries[1].favorite);
+
+        // Batch move to Recycle Bin & restore
+        assert_eq!(vault.move_entries_to_trash(&[id1.clone(), id2.clone()]), 2);
+        assert!(vault.entries[0].is_deleted() && vault.entries[1].is_deleted());
+        assert!(!vault.entries[2].is_deleted());
+
+        assert_eq!(
+            vault.restore_entries_from_trash(std::slice::from_ref(&id1)),
+            1
+        );
+        assert!(!vault.entries[0].is_deleted());
+        assert!(vault.entries[1].is_deleted());
+
+        // Batch permanent delete
+        assert_eq!(vault.permanently_delete_entries(&[id2, id3]), 2);
+        assert_eq!(vault.entries.len(), 1);
+        assert_eq!(vault.entries[0].id, id1);
     }
 }

@@ -14,6 +14,7 @@ use crate::crypto::{
     SALT_LEN,
 };
 use crate::model::{QuickSearchHotkey, ThemeMode, VaultData};
+use crate::updater::RequiredUpdateFloor;
 
 pub const VAULT_DEFAULT_FILENAME: &str = "vault.mpk";
 
@@ -69,6 +70,16 @@ pub struct AppConfig {
     pub quick_search_hotkey_enabled: bool,
     #[serde(default)]
     pub quick_search_hotkey: QuickSearchHotkey,
+    #[serde(default)]
+    pub browser_extension_enabled: bool,
+    #[serde(default)]
+    pub chrome_extension_ids: Vec<String>,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub skipped_update_version: Option<String>,
+    #[serde(default)]
+    pub required_update_floor: Option<RequiredUpdateFloor>,
 }
 
 const fn default_true() -> bool {
@@ -85,6 +96,11 @@ impl Default for AppConfig {
             close_to_tray: false,
             quick_search_hotkey_enabled: true,
             quick_search_hotkey: QuickSearchHotkey::default(),
+            browser_extension_enabled: false,
+            chrome_extension_ids: Vec::new(),
+            auto_check_updates: true,
+            skipped_update_version: None,
+            required_update_floor: None,
         }
     }
 }

@@ -101,6 +101,7 @@ impl PasswordManagerApp {
         let reused_count = self.health.reused_count();
         let stale_count = self.health.stale_count();
         let breached_count = self.health.breached_count();
+        let duplicates_count = self.health.duplicates_count();
         let score = self.health.score();
         let breach_busy = self
             .pending_breach
@@ -265,6 +266,13 @@ impl PasswordManagerApp {
                         breached_count,
                         Icon::ShieldCheck,
                         Tone::Danger,
+                    ),
+                    (
+                        CategoryFilter::Duplicates,
+                        "Duplicates",
+                        duplicates_count,
+                        Icon::Copy,
+                        Tone::Warning,
                     ),
                 ] {
                     let selected = self.filter == filter;
@@ -530,6 +538,9 @@ impl PasswordManagerApp {
         });
 
         if let Some(f) = new_filter {
+            if f != self.filter {
+                self.clear_bulk_selection();
+            }
             if f == CategoryFilter::RecycleBin {
                 self.confirm_empty_bin = false;
             }

@@ -11,7 +11,7 @@ use mypasskey::browser::BrowserChoice;
 use mypasskey::model::{CustomField, ItemKind, QuickSearchHotkey, ThemeMode};
 use mypasskey::password_gen::{generate_password, GeneratorMode, GeneratorOptions};
 use mypasskey::storage::ImportMode;
-use mypasskey::{APP_COPYRIGHT_NOTICE, APP_WEBSITE_DISPLAY, APP_WEBSITE_URL};
+use mypasskey::{APP_BUILD_NUMBER, APP_COPYRIGHT_NOTICE, APP_WEBSITE_DISPLAY, APP_WEBSITE_URL};
 
 use crate::icons::{draw_app_logo, icon_button, paint_icon, Icon};
 use crate::os_security::CaptureProtectionStatus;
@@ -721,6 +721,15 @@ impl PasswordManagerApp {
         let current_hk = self.quick_search_hotkey;
         let mut new_hk = current_hk;
         let hotkey_status = self.hotkey_status();
+        let current_ext_enabled = self.browser_extension_enabled;
+        let mut new_ext_enabled = current_ext_enabled;
+        let bridge_running = self.is_browser_bridge_running();
+        let reg_status = self.browser_reg_status.clone();
+        let chrome_ext_ids = self.chrome_extension_ids.clone();
+        let current_auto_updates = self.auto_check_updates;
+        let mut new_auto_updates = current_auto_updates;
+        let update_checking = self.pending_update_check.is_some();
+        let update_summary = self.update_status_summary.clone();
         let mut new_theme = self.theme_mode;
         let current_browser = self.preferred_browser();
         let browser_options = self.installed_browsers.clone();
@@ -737,10 +746,16 @@ impl PasswordManagerApp {
         let mut trigger_change_pw = false;
         let mut trigger_test_quick_search = false;
         let mut trigger_hide_to_tray = false;
+        let mut trigger_register_ext = false;
+        let mut trigger_unregister_ext = false;
+        let mut trigger_add_chrome_id = false;
+        let mut remove_chrome_id: Option<String> = None;
+        let mut trigger_check_updates = false;
 
         let spec = ModalSpec::new("settings_modal", "Settings", Icon::Sliders, 580.0)
             .subtitle("Security, appearance and vault storage");
         let custom_browser_input = &mut self.custom_browser_input;
+        let chrome_ext_id_input = &mut self.chrome_ext_id_input;
         let change_pw_form = &mut self.change_pw_form;
         let logo_tex = self.logo_tex.as_ref();
 
@@ -1010,6 +1025,147 @@ impl PasswordManagerApp {
                 }
             });
 
+            // ---- Browser extension (Native Messaging) ----------------------
+            ui.add_space(18.0);
+            section_title(ui, p, Icon::Globe, "Browser extension (Native Messaging)");
+            card(p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let bridge_desc = if bridge_running {
+                    "Local authenticated bridge active (127.0.0.1, per-session 256-bit token). Zero plaintext when locked."
+                } else {
+                    "Enable Chrome, Edge & Firefox Native Messaging for URL matching, autofill, and save-login prompts."
+                };
+                settings_row(
+                    ui,
+                    p,
+                    "Enable browser extension bridge",
+                    bridge_desc,
+                    48.0,
+                    |ui| {
+                        toggle_switch(ui, p, &mut new_ext_enabled, true);
+                    },
+                );
+                subtle_divider(ui, p);
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                    let badge = |ui: &mut Ui, label: &str, active: bool| {
+                        let (fg, bg) = if active {
+                            Tone::Success.colors(p)
+                        } else {
+                            Tone::Neutral.colors(p)
+                        };
+                        let text = if active {
+                            format!("{label}: Registered")
+                        } else {
+                            format!("{label}: Not registered")
+                        };
+                        pill(ui, &text, fg, bg);
+                    };
+                    badge(ui, "Chrome", reg_status.chrome_registered);
+                    badge(ui, "Edge", reg_status.edge_registered);
+                    badge(ui, "Firefox", reg_status.firefox_registered);
+                });
+
+                if reg_status.host_exe_path.is_none() {
+                    ui.add_space(8.0);
+                    alert(
+                        ui,
+                        p,
+                        Tone::Warning,
+                        "mypasskey-native-host executable not found next to MyPassKey. Build both binaries (`cargo build`) before registering.",
+                    );
+                }
+
+                subtle_divider(ui, p);
+                ui.label(
+                    RichText::new("Chrome / Edge Extension IDs")
+                        .font(FontId::new(12.5, semibold_family()))
+                        .color(p.text_primary),
+                );
+                ui.label(
+                    RichText::new(
+                        "Firefox works automatically. For unpacked Chrome/Edge installs, paste the 32-letter Extension ID from chrome://extensions or edge://extensions.",
+                    )
+                    .size(11.5)
+                    .color(p.text_muted),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let w = (ui.available_width() - 68.0).max(140.0);
+                    text_input(
+                        ui,
+                        chrome_ext_id_input,
+                        "32-letter extension ID (e.g. abcdefgh…)",
+                        w,
+                    );
+                    if Btn::secondary("Add").small().show(ui, p).clicked() {
+                        trigger_add_chrome_id = true;
+                    }
+                });
+
+                if !chrome_ext_ids.is_empty() {
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                        for ext_id in &chrome_ext_ids {
+                            Frame::new()
+                                .fill(p.bg_elevated)
+                                .stroke(Stroke::new(1.0_f32, p.border_subtle))
+                                .corner_radius(CornerRadius::same(RADIUS_MD))
+                                .inner_margin(Margin::symmetric(8, 3))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        ui.label(
+                                            RichText::new(ext_id)
+                                                .size(11.0)
+                                                .monospace()
+                                                .color(p.text_secondary),
+                                        );
+                                        if icon_button(
+                                            ui,
+                                            Icon::Close,
+                                            "Remove extension ID",
+                                            18.0,
+                                            p.text_muted,
+                                            p.danger_soft,
+                                        )
+                                        .clicked()
+                                        {
+                                            remove_chrome_id = Some(ext_id.clone());
+                                        }
+                                    });
+                                });
+                        }
+                    });
+                }
+
+                subtle_divider(ui, p);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                    if Btn::primary("Register for Chrome, Edge & Firefox")
+                        .icon(Icon::Globe)
+                        .small()
+                        .enabled(reg_status.host_exe_path.is_some())
+                        .tooltip("Writes Native Messaging manifests and per-user HKCU registry keys (no admin needed)")
+                        .show(ui, p)
+                        .clicked()
+                    {
+                        trigger_register_ext = true;
+                    }
+                    if reg_status.any_registered()
+                        && Btn::secondary("Unregister")
+                            .small()
+                            .tooltip("Removes Native Messaging manifests and HKCU registry entries")
+                            .show(ui, p)
+                            .clicked()
+                    {
+                        trigger_unregister_ext = true;
+                    }
+                });
+            });
+
             // ---- Master password ------------------------------------------
             ui.add_space(18.0);
             section_title(ui, p, Icon::Lock, "Master password");
@@ -1260,6 +1416,59 @@ impl PasswordManagerApp {
                 });
             });
 
+            // ---- Updates --------------------------------------------------
+            ui.add_space(18.0);
+            section_title(ui, p, Icon::Refresh, "Updates");
+            card(p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                settings_row(
+                    ui,
+                    p,
+                    "Check for updates automatically",
+                    "Checks for new releases and mandatory security builds on startup.",
+                    48.0,
+                    |ui| {
+                        toggle_switch(ui, p, &mut new_auto_updates, true);
+                    },
+                );
+                subtle_divider(ui, p);
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(
+                            RichText::new(format!(
+                                "Installed: v{} (build {})",
+                                env!("CARGO_PKG_VERSION"),
+                                APP_BUILD_NUMBER
+                            ))
+                            .font(FontId::new(12.5, semibold_family()))
+                            .color(p.text_primary),
+                        );
+                        let status_line = if update_checking {
+                            "Checking for updates…".to_owned()
+                        } else if let Some(ref s) = update_summary {
+                            s.clone()
+                        } else {
+                            "Required security updates are enforced automatically when detected."
+                                .to_owned()
+                        };
+                        ui.label(RichText::new(status_line).size(11.5).color(p.text_muted));
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if update_checking {
+                            ui.spinner();
+                        } else if Btn::secondary("Check now")
+                            .icon(Icon::Refresh)
+                            .small()
+                            .show(ui, p)
+                            .clicked()
+                        {
+                            trigger_check_updates = true;
+                        }
+                    });
+                });
+            });
+
             // ---- About ----------------------------------------------------
             ui.add_space(18.0);
             ui.horizontal(|ui| {
@@ -1268,9 +1477,13 @@ impl PasswordManagerApp {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     ui.label(
-                        RichText::new(format!("MyPassKey {}", env!("CARGO_PKG_VERSION")))
-                            .font(FontId::new(13.0, bold_family()))
-                            .color(p.text_primary),
+                        RichText::new(format!(
+                            "MyPassKey {} (build {})",
+                            env!("CARGO_PKG_VERSION"),
+                            APP_BUILD_NUMBER
+                        ))
+                        .font(FontId::new(13.0, bold_family()))
+                        .color(p.text_primary),
                     );
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
@@ -1392,6 +1605,22 @@ impl PasswordManagerApp {
             self.change_pw_form.clear_secure();
             self.hide_to_tray(ctx, true);
         }
+        if new_ext_enabled != current_ext_enabled {
+            self.set_browser_extension_enabled(ctx, new_ext_enabled);
+        }
+        if trigger_add_chrome_id {
+            let id = self.chrome_ext_id_input.clone();
+            self.add_chrome_extension_id(&id);
+        }
+        if let Some(id) = remove_chrome_id {
+            self.remove_chrome_extension_id(&id);
+        }
+        if trigger_register_ext {
+            self.register_browser_extension_hosts(ctx);
+        }
+        if trigger_unregister_ext {
+            self.unregister_browser_extension_hosts();
+        }
         if trigger_clear_clipboard {
             self.clear_clipboard(true);
         }
@@ -1416,6 +1645,282 @@ impl PasswordManagerApp {
         }
         if trigger_open_website {
             self.open_url(APP_WEBSITE_URL);
+        }
+        if new_auto_updates != current_auto_updates {
+            self.set_auto_check_updates_enabled(new_auto_updates);
+        }
+        if trigger_check_updates {
+            self.start_update_check(true);
+        }
+    }
+
+    pub(super) fn render_update_available_modal(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some(info) = self.available_update_modal.clone() else {
+            return;
+        };
+
+        let mut download_clicked = false;
+        let mut notes_clicked = false;
+        let mut skip_clicked = false;
+        let mut later_clicked = false;
+
+        let title = format!("Update available — v{}", info.latest_version);
+        let subtitle = if let Some(ref date) = info.release_date {
+            format!("Released {date}")
+        } else {
+            "A newer version of MyPassKey is ready to download".to_owned()
+        };
+        let spec = ModalSpec::new("update_available_modal", &title, Icon::Refresh, 490.0)
+            .subtitle(&subtitle)
+            .order(egui::Order::Tooltip);
+
+        let (closed, _) = show_modal(ctx, p, &spec, |ui| {
+            card(p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
+                    pill(
+                        ui,
+                        &format!(
+                            "Installed: v{} (build {})",
+                            env!("CARGO_PKG_VERSION"),
+                            APP_BUILD_NUMBER
+                        ),
+                        p.text_secondary,
+                        p.bg_hover,
+                    );
+                    ui.label(RichText::new("→").color(p.text_muted));
+                    let new_lbl = if info.latest_build > 0 {
+                        format!(
+                            "Latest: v{} (build {})",
+                            info.latest_version, info.latest_build
+                        )
+                    } else {
+                        format!("Latest: v{}", info.latest_version)
+                    };
+                    let (fg, bg) = Tone::Success.colors(p);
+                    pill(ui, &new_lbl, fg, bg);
+                });
+            });
+
+            if !info.highlights.is_empty() {
+                ui.add_space(12.0);
+                eyebrow(ui, "What's new", p);
+                ui.add_space(6.0);
+                for item in &info.highlights {
+                    ui.horizontal_top(|ui| {
+                        ui.label(RichText::new("•").color(p.accent_text));
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(item).size(12.5).color(p.text_secondary),
+                            )
+                            .wrap(),
+                        );
+                    });
+                }
+            }
+
+            if let Some(ref sha) = info.installer_sha256 {
+                ui.add_space(10.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("Installer SHA-256: {sha}"))
+                            .size(11.0)
+                            .monospace()
+                            .color(p.text_muted),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(sha);
+            }
+
+            modal_footer(ui, |ui| {
+                if Btn::primary("Download update")
+                    .icon(Icon::External)
+                    .show(ui, p)
+                    .clicked()
+                {
+                    download_clicked = true;
+                }
+                if Btn::secondary("Release notes").show(ui, p).clicked() {
+                    notes_clicked = true;
+                }
+                if Btn::ghost("Skip version").show(ui, p).clicked() {
+                    skip_clicked = true;
+                }
+                if Btn::ghost("Later").show(ui, p).clicked() {
+                    later_clicked = true;
+                }
+            });
+        });
+
+        if download_clicked {
+            self.open_url(&info.download_url);
+            self.available_update_modal = None;
+        } else if notes_clicked {
+            self.open_url(&info.release_notes_url);
+        } else if skip_clicked {
+            self.skip_update_version(&info.latest_version);
+        } else if closed || later_clicked {
+            self.available_update_modal = None;
+        }
+    }
+
+    /// Non-dismissible full-window blocking gate shown whenever the running build is below
+    /// `min_required_version` or `min_required_build` (e.g. a critical security fix).
+    pub(super) fn render_required_update_gate(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some(info) = self.required_update_block.clone() else {
+            return;
+        };
+
+        let checking = self.pending_update_check.is_some();
+        let mut download_clicked = false;
+        let mut notes_clicked = false;
+        let mut recheck_clicked = false;
+        let mut exit_clicked = false;
+        let logo_tex = self.logo_tex.as_ref();
+        let download_lbl = format!("Download MyPassKey v{}", info.latest_version);
+
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(p.bg_canvas).inner_margin(Margin::same(24)))
+            .show(ctx, |ui| {
+                let avail_h = ui.available_height();
+                let top_pad = ((avail_h - 460.0) * 0.42).max(24.0);
+                ui.add_space(top_pad);
+                ui.vertical_centered(|ui| {
+                    let card_w = ui.available_width().min(540.0);
+                    Frame::new()
+                        .fill(p.bg_surface)
+                        .stroke(Stroke::new(1.5_f32, p.danger))
+                        .corner_radius(CornerRadius::same(RADIUS_LG + 2))
+                        .shadow(p.float_shadow())
+                        .inner_margin(Margin::same(26))
+                        .show(ui, |ui| {
+                            ui.set_width(card_w);
+                            ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
+                                ui.horizontal(|ui| {
+                                    draw_app_logo(ui, logo_tex, 38.0, p);
+                                    ui.add_space(6.0);
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        let (fg, bg) = Tone::Danger.colors(p);
+                                        pill(ui, "REQUIRED UPDATE", fg, bg);
+                                        ui.label(
+                                            RichText::new("Update required to run MyPassKey")
+                                                .font(FontId::new(19.0, bold_family()))
+                                                .color(p.text_primary),
+                                        );
+                                    });
+                                });
+
+                                ui.add_space(14.0);
+                                let reason_text = info.reason.as_deref().unwrap_or(
+                                    "This version of MyPassKey is below the minimum required build \
+                                     due to a critical security or stability fix. Install the latest \
+                                     release to continue accessing your vault safely.",
+                                );
+                                alert(ui, p, Tone::Danger, reason_text);
+
+                                ui.add_space(14.0);
+                                card(p).show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+                                        pill(
+                                            ui,
+                                            &format!(
+                                                "Installed: v{} (build {})",
+                                                env!("CARGO_PKG_VERSION"),
+                                                APP_BUILD_NUMBER
+                                            ),
+                                            p.text_secondary,
+                                            p.bg_hover,
+                                        );
+                                        let req_lbl = match (
+                                            &info.min_required_version,
+                                            info.min_required_build,
+                                        ) {
+                                            (Some(v), Some(b)) => {
+                                                format!("Minimum required: v{v} (build {b})")
+                                            }
+                                            (Some(v), None) => format!("Minimum required: v{v}"),
+                                            (None, Some(b)) => {
+                                                format!("Minimum required: build {b}")
+                                            }
+                                            (None, None) => {
+                                                format!("Required: v{}", info.latest_version)
+                                            }
+                                        };
+                                        let (dfg, dbg) = Tone::Warning.colors(p);
+                                        pill(ui, &req_lbl, dfg, dbg);
+                                        let (sfg, sbg) = Tone::Success.colors(p);
+                                        pill(
+                                            ui,
+                                            &format!("Latest: v{}", info.latest_version),
+                                            sfg,
+                                            sbg,
+                                        );
+                                    });
+                                });
+
+                                if !info.highlights.is_empty() {
+                                    ui.add_space(12.0);
+                                    eyebrow(ui, "What's in this release", p);
+                                    ui.add_space(6.0);
+                                    for item in &info.highlights {
+                                        ui.horizontal_top(|ui| {
+                                            ui.label(RichText::new("•").color(p.accent_text));
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(item)
+                                                        .size(12.5)
+                                                        .color(p.text_secondary),
+                                                )
+                                                .wrap(),
+                                            );
+                                        });
+                                    }
+                                }
+
+                                ui.add_space(18.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                                    if Btn::primary(&download_lbl)
+                                        .icon(Icon::External)
+                                        .show(ui, p)
+                                        .clicked()
+                                    {
+                                        download_clicked = true;
+                                    }
+                                    if Btn::secondary("Release notes").show(ui, p).clicked() {
+                                        notes_clicked = true;
+                                    }
+                                    if checking {
+                                        ui.spinner();
+                                    } else if Btn::ghost("Re-check")
+                                        .icon(Icon::Refresh)
+                                        .show(ui, p)
+                                        .clicked()
+                                    {
+                                        recheck_clicked = true;
+                                    }
+                                    if Btn::danger_soft("Exit").show(ui, p).clicked() {
+                                        exit_clicked = true;
+                                    }
+                                });
+                            });
+                        });
+                });
+            });
+
+        if download_clicked {
+            self.open_url(&info.download_url);
+        } else if notes_clicked {
+            self.open_url(&info.release_notes_url);
+        } else if recheck_clicked {
+            self.start_update_check(true);
+        } else if exit_clicked {
+            self.request_app_exit(ctx);
         }
     }
 
@@ -1688,11 +2193,25 @@ impl PasswordManagerApp {
                 "You can restore it from the Recycle Bin for the next 30 days.".to_owned(),
                 "Move to Recycle Bin",
             ),
+            PendingDeleteConfirm::MoveRecordsToTrash { ids } => (
+                "Move items to Recycle Bin",
+                Icon::Trash,
+                format!("Move {} selected items to the Recycle Bin?", ids.len()),
+                "You can restore them from the Recycle Bin for the next 30 days.".to_owned(),
+                "Move to Recycle Bin",
+            ),
             PendingDeleteConfirm::DeleteRecordForever { title, .. } => (
                 "Delete permanently",
                 Icon::Alert,
                 format!("Permanently delete \"{title}\"?"),
                 "This item will be erased and cannot be recovered.".to_owned(),
+                "Delete forever",
+            ),
+            PendingDeleteConfirm::DeleteRecordsForever { ids } => (
+                "Delete items permanently",
+                Icon::Alert,
+                format!("Permanently delete {} selected items?", ids.len()),
+                "These items will be erased and cannot be recovered.".to_owned(),
                 "Delete forever",
             ),
             PendingDeleteConfirm::DeleteCategory {
@@ -1768,6 +2287,30 @@ impl PasswordManagerApp {
                         }
                     }
                 }
+                PendingDeleteConfirm::MoveRecordsToTrash { ids } => {
+                    let count = self
+                        .session
+                        .as_mut()
+                        .map_or(0, |s| s.data.move_entries_to_trash(&ids));
+                    self.clear_bulk_selection();
+                    if let Some(view_id) = &self.viewing_entry_id {
+                        if ids.iter().any(|id| id == view_id) {
+                            self.viewing_entry_id = None;
+                            self.reveal_preview_password = false;
+                        }
+                    }
+                    if let Some(sel_id) = &self.selected_entry_id {
+                        if ids.iter().any(|id| id == sel_id) {
+                            self.selected_entry_id = None;
+                        }
+                    }
+                    if count > 0 && self.persist_session() {
+                        self.show_toast(
+                            format!("Moved {count} items to Recycle Bin (kept 30 days)"),
+                            ToastKind::Info,
+                        );
+                    }
+                }
                 PendingDeleteConfirm::DeleteRecordForever { id, .. } => {
                     let deleted = self
                         .session
@@ -1782,6 +2325,30 @@ impl PasswordManagerApp {
                     }
                     if deleted && self.persist_session() {
                         self.show_toast("Item permanently deleted", ToastKind::Info);
+                    }
+                }
+                PendingDeleteConfirm::DeleteRecordsForever { ids } => {
+                    let count = self
+                        .session
+                        .as_mut()
+                        .map_or(0, |s| s.data.permanently_delete_entries(&ids));
+                    self.clear_bulk_selection();
+                    if let Some(view_id) = &self.viewing_entry_id {
+                        if ids.iter().any(|id| id == view_id) {
+                            self.viewing_entry_id = None;
+                            self.reveal_preview_password = false;
+                        }
+                    }
+                    if let Some(sel_id) = &self.selected_entry_id {
+                        if ids.iter().any(|id| id == sel_id) {
+                            self.selected_entry_id = None;
+                        }
+                    }
+                    if count > 0 && self.persist_session() {
+                        self.show_toast(
+                            format!("Permanently deleted {count} items"),
+                            ToastKind::Info,
+                        );
                     }
                 }
                 PendingDeleteConfirm::DeleteCategory { name, .. } => {

@@ -6,7 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
-## [Unreleased] — Next Release (`v1.1.0`)
+## [Unreleased]
+
+_No unreleased changes yet._
+
+---
+
+## [1.1.0] — 2026-12-17 (Build 2)
+
+See [docs/RELEASE_NOTES_v1.1.0.md](docs/RELEASE_NOTES_v1.1.0.md) for full release notes and SHA-256 checksums.
 
 ### New Features
 - **Password History per Entry**:
@@ -42,6 +50,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Added **Minimize to system tray** (default on) and optional **Close button hides to tray** (`×`) while keeping background inactivity auto-lock, clipboard auto-clear, and OS session lock/sleep (`Win+L`) active while hidden in the tray with zero CPU usage when locked.
   - Added native Win32 global hotkey (`RegisterHotKey`, default `Ctrl+Shift+Space`, configurable across 5 conflict-free presets with live OS conflict detection in **Settings → System tray & Quick Search**) that summons a lightweight, always-on-top, borderless **Quick-Search & Copy overlay** (`src/ui/quick_search.rs`) centered on the active monitor.
   - Supports keyboard-first copy workflows (`↑`/`↓` navigate, `Enter` copy primary secret with clipboard auto-clear, `Ctrl+Enter` copy username/SSID/Key ID/cardholder, `Ctrl+O` open URL, `Esc` or click-outside dismiss restoring focus to the previous app) as well as inline **Quick Unlock** (Master Password & Windows Hello) when summoned while locked.
+- **Bulk Selection & Duplicate Detection**:
+  - Added multi-select rows in `src/ui/list.rs` with a leading checkbox column, tri-state Select All header checkbox, `Ctrl+Click` toggle, `Shift+Click` range select, `Ctrl+A` select all, `Delete` bulk delete, `Esc` clear selection, a contextual **Bulk Action Bar** (batch **Move to category**, smart **Favorite / Unfavorite** toggle, **Move to bin** / **Restore** / **Delete forever** with multi-item confirmation modal), and a bulk right-click context menu.
+  - Added **Duplicate Account Detection** (`src/model.rs`, `src/ui/sidebar.rs`, `src/ui/list.rs`, `src/ui/detail.rs`): detects active entries sharing the same normalized URL host (ignoring scheme, `www.`, casing, path, and default ports `:80`/`:443`) and case-insensitive username, surfacing a **Duplicates** filter inside **Vault health**, `Duplicate` row pills, Vault Health score impact, and duplicate-account warnings in **View Details → Security**.
+- **Browser Extension (Chrome, Edge & Firefox via Native Messaging)**:
+  - Added pure-Rust Native Messaging protocol, 4-byte length-prefixed framing, registrable-domain URL matching (with two-label public-suffix protection and non-HTTP(S) blocking), credential URL verification, and save/update upsert logic in `src/native_messaging.rs`.
+  - Added dedicated lightweight `mypasskey-native-host` binary (`src/bin/native_host.rs`) and opt-in authenticated local loopback bridge (`127.0.0.1:0` + per-session CSPRNG 256-bit token verified in constant time) plus per-user Windows `HKCU` registry/manifest installer (`src/browser_bridge.rs`) for Chrome, Edge, and Firefox with zero UAC required.
+  - Added **Settings → Browser extension (Native Messaging)** (`src/ui/modals.rs`) with bridge toggle, live Chrome/Edge/Firefox registration badges, Chromium Extension ID authorization list, and one-click Register/Unregister controls.
+  - Added Manifest V3 cross-browser extension in `browser-extension/` (`manifest.json` for Chrome/Edge, `manifest.firefox.json` for Firefox, `background.js`, `content.js`, `popup.html`/`popup.css`/`popup.js`, and icons) supporting URL-matched autofill for standard & SPA forms, one-click username/password copy, closed Shadow-DOM Save/Update login prompt banners, and on-demand CSPRNG password generation.
+- **Automatic Update Checker & Mandatory Required-Build Gate**:
+  - Added pure-Rust HTTPS (TLS 1.2+) update checker (`src/updater.rs`) fetching the hosted `docs/update.json` manifest (with automatic fallback to GitHub Raw and the GitHub Releases API) and evaluating both SemVer versions and monotonic build numbers (`APP_BUILD_NUMBER = 2`).
+  - Added an **Automatic update check** toggle and manual **Check now** action in **Settings → Updates** (`src/ui/modals.rs`), displaying a sleek **Update Available** popup modal (with highlights, installer SHA-256, Release Notes, Skip Version, and Download actions) when a new release is detected.
+  - Added a **non-dismissible Required Update Gate**: when a release specifies `min_required_version` or `min_required_build` above the installed build (e.g. a critical security or major stability fix), MyPassKey locks any open session, persists the required-build floor in `AppConfig` so outdated builds cannot bypass it offline, and requires updating before running the app.
 
 ### Improvements & Changes
 - Scoped Vault Health (weak, reused, stale, and breach checks) to Login and Wi-Fi entries so Secure Notes, Payment Cards, and API/SSH keys are not falsely flagged.
