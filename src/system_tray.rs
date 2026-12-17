@@ -74,6 +74,7 @@ impl SystemTrayHost {
     }
 
     /// Starts the system tray icon and registers the global Quick-Search hotkey (if enabled).
+    #[cfg_attr(not(windows), allow(clippy::needless_pass_by_value))]
     pub fn start(
         egui_ctx: egui::Context,
         main_hwnd: Option<isize>,

@@ -136,6 +136,7 @@ pub struct OsSessionMonitor {
 impl OsSessionMonitor {
     /// Starts monitoring OS session lock and sleep events, requesting a repaint on `egui_ctx`
     /// whenever an event arrives so the vault locks immediately.
+    #[cfg_attr(not(windows), allow(clippy::needless_pass_by_value))]
     pub fn start(egui_ctx: egui::Context) -> Self {
         #[cfg(windows)]
         {
