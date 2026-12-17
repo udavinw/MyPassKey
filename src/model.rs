@@ -43,6 +43,47 @@ pub enum ThemeMode {
     Light,
 }
 
+/// Supported global keyboard shortcuts for summoning the Quick-Search overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum QuickSearchHotkey {
+    #[default]
+    CtrlShiftSpace,
+    CtrlAltSpace,
+    CtrlShiftP,
+    CtrlAltK,
+    CtrlShiftK,
+}
+
+impl QuickSearchHotkey {
+    pub const ALL: &'static [Self] = &[
+        Self::CtrlShiftSpace,
+        Self::CtrlAltSpace,
+        Self::CtrlShiftP,
+        Self::CtrlAltK,
+        Self::CtrlShiftK,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::CtrlShiftSpace => "Ctrl+Shift+Space",
+            Self::CtrlAltSpace => "Ctrl+Alt+Space",
+            Self::CtrlShiftP => "Ctrl+Shift+P",
+            Self::CtrlAltK => "Ctrl+Alt+K",
+            Self::CtrlShiftK => "Ctrl+Shift+K",
+        }
+    }
+
+    pub const fn short_caps(self) -> &'static [&'static str] {
+        match self {
+            Self::CtrlShiftSpace => &["Ctrl", "Shift", "Space"],
+            Self::CtrlAltSpace => &["Ctrl", "Alt", "Space"],
+            Self::CtrlShiftP => &["Ctrl", "Shift", "P"],
+            Self::CtrlAltK => &["Ctrl", "Alt", "K"],
+            Self::CtrlShiftK => &["Ctrl", "Shift", "K"],
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VaultSettings {
     #[serde(default)]
@@ -65,6 +106,18 @@ pub struct VaultSettings {
     /// Exclude the application window from screenshots and screen sharing (`SetWindowDisplayAffinity` on Windows).
     #[serde(default = "default_true")]
     pub screen_capture_protection: bool,
+    /// Hide the main window to the Windows system tray when minimized.
+    #[serde(default = "default_true")]
+    pub minimize_to_tray: bool,
+    /// Keep MyPassKey running in the Windows system tray when the window close (`×`) button is clicked.
+    #[serde(default)]
+    pub close_to_tray: bool,
+    /// Register a system-wide hotkey to summon the lightweight Quick-Search & Copy overlay.
+    #[serde(default = "default_true")]
+    pub quick_search_hotkey_enabled: bool,
+    /// Chosen global hotkey combination for the Quick-Search overlay.
+    #[serde(default)]
+    pub quick_search_hotkey: QuickSearchHotkey,
 }
 
 const fn default_auto_lock_minutes() -> u32 {
@@ -89,6 +142,10 @@ impl Default for VaultSettings {
             lock_on_os_lock_or_sleep: true,
             lock_on_minimize: true,
             screen_capture_protection: true,
+            minimize_to_tray: true,
+            close_to_tray: false,
+            quick_search_hotkey_enabled: true,
+            quick_search_hotkey: QuickSearchHotkey::default(),
         }
     }
 }

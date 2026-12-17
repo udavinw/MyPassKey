@@ -8,13 +8,14 @@ use egui::{
     TextEdit, Ui, Vec2,
 };
 use mypasskey::browser::BrowserChoice;
-use mypasskey::model::{CustomField, ItemKind, ThemeMode};
+use mypasskey::model::{CustomField, ItemKind, QuickSearchHotkey, ThemeMode};
 use mypasskey::password_gen::{generate_password, GeneratorMode, GeneratorOptions};
 use mypasskey::storage::ImportMode;
 use mypasskey::{APP_COPYRIGHT_NOTICE, APP_WEBSITE_DISPLAY, APP_WEBSITE_URL};
 
 use crate::icons::{draw_app_logo, icon_button, paint_icon, Icon};
 use crate::os_security::CaptureProtectionStatus;
+use crate::system_tray::{HotkeyStatus, SystemTrayHost};
 use crate::theme::{bold_family, semibold_family, Palette, RADIUS_LG, RADIUS_MD};
 
 use super::widgets::{
@@ -710,6 +711,16 @@ impl PasswordManagerApp {
         let mut new_hello_enrolled = current_hello_enrolled;
         let hello_avail = self.hello_availability.clone();
         let hello_busy = self.pending_hello_enroll.is_some();
+        let tray_supported = SystemTrayHost::is_supported_platform();
+        let current_min_to_tray = self.minimize_to_tray;
+        let mut new_min_to_tray = current_min_to_tray;
+        let current_close_to_tray = self.close_to_tray;
+        let mut new_close_to_tray = current_close_to_tray;
+        let current_hk_enabled = self.quick_search_hotkey_enabled;
+        let mut new_hk_enabled = current_hk_enabled;
+        let current_hk = self.quick_search_hotkey;
+        let mut new_hk = current_hk;
+        let hotkey_status = self.hotkey_status();
         let mut new_theme = self.theme_mode;
         let current_browser = self.preferred_browser();
         let browser_options = self.installed_browsers.clone();
@@ -724,6 +735,8 @@ impl PasswordManagerApp {
         let mut trigger_open_website = false;
         let mut trigger_switch_vault = false;
         let mut trigger_change_pw = false;
+        let mut trigger_test_quick_search = false;
+        let mut trigger_hide_to_tray = false;
 
         let spec = ModalSpec::new("settings_modal", "Settings", Icon::Sliders, 580.0)
             .subtitle("Security, appearance and vault storage");
@@ -784,7 +797,7 @@ impl PasswordManagerApp {
                     ui,
                     p,
                     "Lock on minimize",
-                    "Lock the vault immediately whenever this window is minimized.",
+                    "Lock the vault immediately whenever the main window is minimized (including to tray).",
                     48.0,
                     |ui| {
                         toggle_switch(ui, p, &mut new_lock_on_min, true);
@@ -878,6 +891,123 @@ impl PasswordManagerApp {
                         }
                     },
                 );
+            });
+
+            // ---- System tray & Quick Search --------------------------------
+            ui.add_space(18.0);
+            section_title(ui, p, Icon::Search, "System tray & Quick Search");
+            card(p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                settings_row(
+                    ui,
+                    p,
+                    "Minimize to system tray",
+                    if tray_supported {
+                        "Hide MyPassKey in the Windows notification area when minimized instead of the taskbar."
+                    } else {
+                        "System tray integration is currently available on Windows."
+                    },
+                    48.0,
+                    |ui| {
+                        toggle_switch(ui, p, &mut new_min_to_tray, tray_supported);
+                    },
+                );
+                subtle_divider(ui, p);
+                settings_row(
+                    ui,
+                    p,
+                    "Close button hides to tray",
+                    "Keep MyPassKey running in the tray when clicking ×. Use the tray menu to quit.",
+                    48.0,
+                    |ui| {
+                        toggle_switch(ui, p, &mut new_close_to_tray, tray_supported);
+                    },
+                );
+                subtle_divider(ui, p);
+                let hk_desc = match hotkey_status {
+                    HotkeyStatus::Active(hk) => format!(
+                        "Active ({}) — summon the floating Quick-Search & Copy overlay from any app.",
+                        hk.label()
+                    ),
+                    HotkeyStatus::Conflict(hk) => format!(
+                        "{} is already claimed by another app — choose a different shortcut below.",
+                        hk.label()
+                    ),
+                    HotkeyStatus::Failed(code) => {
+                        format!("Could not register global hotkey (OS error {code}).")
+                    }
+                    HotkeyStatus::Unsupported => {
+                        "Global hotkeys are currently available on Windows.".to_owned()
+                    }
+                    HotkeyStatus::Disabled => {
+                        "Summon the floating Quick-Search & Copy overlay from any app.".to_owned()
+                    }
+                };
+                settings_row(
+                    ui,
+                    p,
+                    "Global Quick-Search hotkey",
+                    &hk_desc,
+                    48.0,
+                    |ui| {
+                        toggle_switch(ui, p, &mut new_hk_enabled, tray_supported);
+                    },
+                );
+                if matches!(hotkey_status, HotkeyStatus::Conflict(_) | HotkeyStatus::Failed(_)) {
+                    ui.add_space(6.0);
+                    alert(
+                        ui,
+                        p,
+                        Tone::Warning,
+                        "Shortcut conflict detected — pick another combination below to activate global Quick Search.",
+                    );
+                }
+                subtle_divider(ui, p);
+                settings_row(
+                    ui,
+                    p,
+                    "Quick-Search shortcut",
+                    "Press anywhere to search and copy secrets, or press again to dismiss.",
+                    165.0,
+                    |ui| {
+                        ui.add_enabled_ui(tray_supported && new_hk_enabled, |ui| {
+                            ComboBox::from_id_salt("quick_search_hotkey_combo")
+                                .selected_text(new_hk.label())
+                                .width(165.0)
+                                .show_ui(ui, |ui| {
+                                    for &opt in QuickSearchHotkey::ALL {
+                                        ui.selectable_value(&mut new_hk, opt, opt.label());
+                                    }
+                                });
+                        });
+                    },
+                );
+                if tray_supported {
+                    subtle_divider(ui, p);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                        if Btn::secondary("Open Quick Search")
+                            .icon(Icon::Search)
+                            .small()
+                            .enabled(!busy_rekey)
+                            .tooltip("Preview the lightweight Quick-Search & Copy overlay now")
+                            .show(ui, p)
+                            .clicked()
+                        {
+                            trigger_test_quick_search = true;
+                        }
+                        if Btn::secondary("Hide to tray now")
+                            .icon(Icon::Device)
+                            .small()
+                            .enabled(!busy_rekey)
+                            .tooltip("Send MyPassKey to the Windows system tray")
+                            .show(ui, p)
+                            .clicked()
+                        {
+                            trigger_hide_to_tray = true;
+                        }
+                    });
+                }
             });
 
             // ---- Master password ------------------------------------------
@@ -1242,6 +1372,25 @@ impl PasswordManagerApp {
             if self.persist_session() {
                 self.show_toast("Clipboard auto-clear updated", ToastKind::Success);
             }
+        }
+        if new_min_to_tray != current_min_to_tray {
+            self.set_minimize_to_tray_enabled(new_min_to_tray);
+        }
+        if new_close_to_tray != current_close_to_tray {
+            self.set_close_to_tray_enabled(new_close_to_tray);
+        }
+        if new_hk_enabled != current_hk_enabled || new_hk != current_hk {
+            self.set_quick_search_hotkey_config(new_hk_enabled, new_hk);
+        }
+        if trigger_test_quick_search && !busy_rekey {
+            self.show_settings_modal = false;
+            self.change_pw_form.clear_secure();
+            self.open_quick_search(ctx, None);
+        }
+        if trigger_hide_to_tray && !busy_rekey {
+            self.show_settings_modal = false;
+            self.change_pw_form.clear_secure();
+            self.hide_to_tray(ctx, true);
         }
         if trigger_clear_clipboard {
             self.clear_clipboard(true);

@@ -4,6 +4,7 @@ mod detail;
 mod list;
 mod lock_screen;
 mod modals;
+mod quick_search;
 mod sidebar;
 mod top_nav;
 mod widgets;
@@ -20,8 +21,8 @@ use egui::{
 use mypasskey::breach::{check_hashes_against_hibp, BreachError, PasswordHashQuery};
 use mypasskey::browser::{detect_installed_browsers, open_url_in_browser, BrowserChoice};
 use mypasskey::model::{
-    normalize_tags, ApiKeyDetails, CardDetails, CustomField, ItemKind, PasswordEntry, ThemeMode,
-    VaultData, WifiDetails,
+    normalize_tags, ApiKeyDetails, CardDetails, CustomField, ItemKind, PasswordEntry,
+    QuickSearchHotkey, ThemeMode, VaultData, WifiDetails,
 };
 use mypasskey::password_gen::{
     evaluate_strength, generate_password, GeneratorOptions, StrengthLevel,
@@ -38,6 +39,10 @@ use crate::os_security::{
     extract_window_handle, is_window_minimized, set_screen_capture_protection,
     CaptureProtectionStatus, OsSessionMonitor,
 };
+use crate::system_tray::{
+    active_monitor_overlay_origin, force_foreground_window, restore_foreground_window,
+    wake_hidden_window, HotkeyStatus, SystemTrayHost, TrayEvent, TrayRuntimeState,
+};
 use crate::theme::{apply_theme, configure_fonts, semibold_family, Palette, RADIUS_LG};
 use crate::windows_hello::{
     check_availability as check_hello_availability, clear_credential as clear_hello_credential,
@@ -45,6 +50,18 @@ use crate::windows_hello::{
     refresh_credential_if_enrolled as refresh_hello_credential, unlock_with_hello,
     HelloAvailability, HelloError,
 };
+
+use quick_search::{NORMAL_MIN_INNER_SIZE, OVERLAY_MIN_INNER_SIZE, QUICK_SEARCH_SIZE};
+
+#[derive(Debug, Clone, Copy)]
+struct SavedWindowState {
+    outer_pos: Option<egui::Pos2>,
+    inner_size: Vec2,
+    maximized: bool,
+    was_hidden_in_tray: bool,
+    was_minimized: bool,
+    previous_foreground_hwnd: Option<isize>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum CategoryFilter {
@@ -573,6 +590,26 @@ pub struct PasswordManagerApp {
     pub(super) pending_hello_check: Option<PendingHelloCheck>,
     pub(super) pending_hello_enroll: Option<PendingHelloEnroll>,
     pub(super) pending_hello_unlock: Option<PendingHelloUnlock>,
+
+    pub(super) minimize_to_tray: bool,
+    pub(super) close_to_tray: bool,
+    pub(super) quick_search_hotkey_enabled: bool,
+    pub(super) quick_search_hotkey: QuickSearchHotkey,
+    system_tray: SystemTrayHost,
+    hidden_in_tray: bool,
+    allow_app_exit: bool,
+    pending_foreground_focus: bool,
+    last_normal_outer_pos: Option<egui::Pos2>,
+    last_normal_inner_size: Vec2,
+    last_normal_maximized: bool,
+    saved_window_state: Option<SavedWindowState>,
+    pub(super) quick_search_active: bool,
+    pub(super) quick_search_query: String,
+    pub(super) quick_search_highlight_idx: usize,
+    pub(super) quick_search_needs_focus: bool,
+    pub(super) quick_search_seen_focus: bool,
+    pub(super) quick_search_opened_at: Option<Instant>,
+    pub(super) quick_search_feedback: Option<(String, Instant)>,
 }
 
 impl PasswordManagerApp {
@@ -586,6 +623,10 @@ impl PasswordManagerApp {
         let generated_preview = generate_password(&generator_opts);
         let theme_mode = app_cfg.last_theme;
         let screen_capture_protection = app_cfg.screen_capture_protection;
+        let minimize_to_tray = app_cfg.minimize_to_tray;
+        let close_to_tray = app_cfg.close_to_tray;
+        let quick_search_hotkey_enabled = app_cfg.quick_search_hotkey_enabled;
+        let quick_search_hotkey = app_cfg.quick_search_hotkey;
         let palette = apply_theme(&cc.egui_ctx, theme_mode);
         let logo_tex = load_logo_texture(&cc.egui_ctx);
         let installed_browsers = detect_installed_browsers();
@@ -605,6 +646,15 @@ impl PasswordManagerApp {
             ),
         };
         let os_monitor = OsSessionMonitor::start(cc.egui_ctx.clone());
+        if let Some(hwnd) = window_hwnd {
+            os_monitor.set_main_hwnd(hwnd);
+        }
+        let system_tray = SystemTrayHost::start(
+            cc.egui_ctx.clone(),
+            window_hwnd,
+            quick_search_hotkey_enabled,
+            quick_search_hotkey,
+        );
         let hello_enrolled = has_hello_credential(&vault_path);
         let pending_hello_check = spawn_hello_availability_check();
 
@@ -693,6 +743,25 @@ impl PasswordManagerApp {
             pending_hello_check: Some(pending_hello_check),
             pending_hello_enroll: None,
             pending_hello_unlock: None,
+            minimize_to_tray,
+            close_to_tray,
+            quick_search_hotkey_enabled,
+            quick_search_hotkey,
+            system_tray,
+            hidden_in_tray: false,
+            allow_app_exit: false,
+            pending_foreground_focus: false,
+            last_normal_outer_pos: None,
+            last_normal_inner_size: Vec2::new(1060.0, 680.0),
+            last_normal_maximized: false,
+            saved_window_state: None,
+            quick_search_active: false,
+            quick_search_query: String::new(),
+            quick_search_highlight_idx: 0,
+            quick_search_needs_focus: false,
+            quick_search_seen_focus: false,
+            quick_search_opened_at: None,
+            quick_search_feedback: None,
         }
     }
 
@@ -701,6 +770,10 @@ impl PasswordManagerApp {
             vault_path: Some(self.vault_path.to_string_lossy().into_owned()),
             last_theme: self.theme_mode,
             screen_capture_protection: self.screen_capture_protection,
+            minimize_to_tray: self.minimize_to_tray,
+            close_to_tray: self.close_to_tray,
+            quick_search_hotkey_enabled: self.quick_search_hotkey_enabled,
+            quick_search_hotkey: self.quick_search_hotkey,
         };
         save_app_config(&cfg);
     }
@@ -1437,7 +1510,11 @@ impl PasswordManagerApp {
 
     fn sync_capture_protection(&mut self, frame: &eframe::Frame) {
         if self.window_hwnd.is_none() {
-            self.window_hwnd = extract_window_handle(frame);
+            if let Some(hwnd) = extract_window_handle(frame) {
+                self.window_hwnd = Some(hwnd);
+                self.os_monitor.set_main_hwnd(hwnd);
+                self.system_tray.set_main_hwnd(hwnd);
+            }
         }
         if self.applied_capture_protection != Some(self.screen_capture_protection) {
             if let Some(hwnd) = self.window_hwnd {
@@ -1446,6 +1523,391 @@ impl PasswordManagerApp {
                 self.applied_capture_protection = Some(self.screen_capture_protection);
             }
         }
+    }
+
+    pub(super) fn hotkey_status(&self) -> HotkeyStatus {
+        self.system_tray.hotkey_status()
+    }
+
+    pub(super) fn set_minimize_to_tray_enabled(&mut self, enabled: bool) {
+        self.minimize_to_tray = enabled;
+        self.persist_app_config();
+        if let Some(session) = &mut self.session {
+            session.data.settings.minimize_to_tray = enabled;
+            let _ = self.persist_session();
+        }
+        let msg = if enabled {
+            "Minimize to system tray enabled"
+        } else {
+            "Minimize to system tray disabled"
+        };
+        self.show_toast(msg, ToastKind::Success);
+    }
+
+    pub(super) fn set_close_to_tray_enabled(&mut self, enabled: bool) {
+        self.close_to_tray = enabled;
+        self.persist_app_config();
+        if let Some(session) = &mut self.session {
+            session.data.settings.close_to_tray = enabled;
+            let _ = self.persist_session();
+        }
+        let msg = if enabled {
+            "Close button now hides MyPassKey to tray"
+        } else {
+            "Close button now exits MyPassKey"
+        };
+        self.show_toast(msg, ToastKind::Success);
+    }
+
+    pub(super) fn set_quick_search_hotkey_config(
+        &mut self,
+        enabled: bool,
+        hotkey: QuickSearchHotkey,
+    ) {
+        self.quick_search_hotkey_enabled = enabled;
+        self.quick_search_hotkey = hotkey;
+        self.system_tray.update_hotkey(enabled, hotkey);
+        self.persist_app_config();
+        if let Some(session) = &mut self.session {
+            session.data.settings.quick_search_hotkey_enabled = enabled;
+            session.data.settings.quick_search_hotkey = hotkey;
+            let _ = self.persist_session();
+        }
+        if enabled {
+            self.show_toast(
+                format!("Quick-Search hotkey set to {}", hotkey.label()),
+                ToastKind::Success,
+            );
+        } else {
+            self.show_toast("Global Quick-Search hotkey disabled", ToastKind::Info);
+        }
+    }
+
+    fn record_normal_window_geometry(&mut self, ctx: &egui::Context) {
+        if self.hidden_in_tray || self.quick_search_active {
+            return;
+        }
+        let (minimized, maximized, outer_rect, inner_rect) = ctx.input(|i| {
+            let vp = i.viewport();
+            (
+                vp.minimized == Some(true),
+                vp.maximized == Some(true),
+                vp.outer_rect,
+                vp.inner_rect,
+            )
+        });
+        if minimized {
+            return;
+        }
+        self.last_normal_maximized = maximized;
+        if !maximized {
+            if let Some(outer) = outer_rect {
+                self.last_normal_outer_pos = Some(outer.min);
+            }
+            if let Some(inner) = inner_rect {
+                if inner.width() >= 400.0 && inner.height() >= 400.0 {
+                    self.last_normal_inner_size = inner.size();
+                }
+            }
+        }
+    }
+
+    pub(super) fn hide_to_tray(&mut self, ctx: &egui::Context, apply_minimize_lock: bool) {
+        if !SystemTrayHost::is_supported_platform() {
+            return;
+        }
+        self.record_normal_window_geometry(ctx);
+        if apply_minimize_lock
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.data.settings.lock_on_minimize)
+        {
+            if self.has_blocking_crypto_task() {
+                self.deferred_os_lock = Some("Auto-locked on minimize to tray");
+            } else {
+                self.lock_vault_with_notice("Auto-locked on minimize to tray");
+            }
+        }
+        self.hidden_in_tray = true;
+        self.was_minimized = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+    }
+
+    pub(super) fn restore_from_tray(&mut self, ctx: &egui::Context) {
+        if self.quick_search_active {
+            self.expand_quick_search_to_main(ctx, None);
+            return;
+        }
+        self.hidden_in_tray = false;
+        self.was_minimized = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        self.pending_foreground_focus = true;
+        ctx.request_repaint();
+        self.applied_capture_protection = None;
+    }
+
+    pub(super) fn open_quick_search(
+        &mut self,
+        ctx: &egui::Context,
+        prev_foreground: Option<isize>,
+    ) {
+        if self.has_blocking_crypto_task() {
+            self.restore_from_tray(ctx);
+            return;
+        }
+
+        let prev_fg = prev_foreground.filter(|&fg| Some(fg) != self.window_hwnd);
+        let was_minimized = !self.hidden_in_tray
+            && (ctx.input(|i| i.viewport().minimized == Some(true))
+                || self.window_hwnd.is_some_and(is_window_minimized));
+
+        if !self.quick_search_active {
+            self.record_normal_window_geometry(ctx);
+            self.saved_window_state = Some(SavedWindowState {
+                outer_pos: self.last_normal_outer_pos,
+                inner_size: self.last_normal_inner_size,
+                maximized: self.last_normal_maximized,
+                was_hidden_in_tray: self.hidden_in_tray,
+                was_minimized,
+                previous_foreground_hwnd: prev_fg,
+            });
+        }
+
+        self.splash = None;
+        self.quick_search_active = true;
+        self.hidden_in_tray = false;
+        self.was_minimized = false;
+        self.quick_search_query.clear();
+        self.quick_search_highlight_idx = 0;
+        self.quick_search_feedback = None;
+        self.quick_search_needs_focus = true;
+        self.quick_search_seen_focus = false;
+        self.quick_search_opened_at = Some(Instant::now());
+        self.search_dropdown_open = false;
+
+        let overlay_origin =
+            active_monitor_overlay_origin(QUICK_SEARCH_SIZE, ctx.pixels_per_point());
+
+        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(OVERLAY_MIN_INNER_SIZE));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(QUICK_SEARCH_SIZE));
+        if let Some(pos) = overlay_origin {
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+            egui::WindowLevel::AlwaysOnTop,
+        ));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        self.pending_foreground_focus = true;
+        ctx.request_repaint();
+        self.applied_capture_protection = None;
+    }
+
+    pub(super) fn toggle_quick_search(
+        &mut self,
+        ctx: &egui::Context,
+        prev_foreground: Option<isize>,
+    ) {
+        if self.quick_search_active {
+            self.dismiss_quick_search(ctx);
+        } else {
+            self.open_quick_search(ctx, prev_foreground);
+        }
+    }
+
+    pub(super) fn dismiss_quick_search(&mut self, ctx: &egui::Context) {
+        if !self.quick_search_active {
+            return;
+        }
+        self.quick_search_active = false;
+        self.quick_search_query.clear();
+        self.quick_search_highlight_idx = 0;
+        self.quick_search_feedback = None;
+        self.quick_search_needs_focus = false;
+        self.quick_search_seen_focus = false;
+        self.quick_search_opened_at = None;
+        if self.session.is_none() {
+            self.master_input.zeroize();
+        }
+
+        let saved = self.saved_window_state.take().unwrap_or(SavedWindowState {
+            outer_pos: self.last_normal_outer_pos,
+            inner_size: self.last_normal_inner_size,
+            maximized: self.last_normal_maximized,
+            was_hidden_in_tray: false,
+            was_minimized: false,
+            previous_foreground_hwnd: None,
+        });
+
+        if saved.was_hidden_in_tray && SystemTrayHost::is_supported_platform() {
+            // Hide first so normal chrome & dimensions restore quietly without any visual flash.
+            self.hidden_in_tray = true;
+            self.was_minimized = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+
+        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+            egui::WindowLevel::Normal,
+        ));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(NORMAL_MIN_INNER_SIZE));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(saved.inner_size));
+        if let Some(pos) = saved.outer_pos {
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+        }
+        if saved.maximized {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+        }
+
+        if !saved.was_hidden_in_tray && saved.was_minimized {
+            self.was_minimized = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+
+        if let Some(prev_fg) = saved.previous_foreground_hwnd {
+            restore_foreground_window(prev_fg);
+        }
+        self.applied_capture_protection = None;
+    }
+
+    pub(super) fn expand_quick_search_to_main(
+        &mut self,
+        ctx: &egui::Context,
+        open_entry_id: Option<String>,
+    ) {
+        self.quick_search_active = false;
+        self.quick_search_query.clear();
+        self.quick_search_highlight_idx = 0;
+        self.quick_search_feedback = None;
+        self.quick_search_needs_focus = false;
+        self.quick_search_seen_focus = false;
+        self.quick_search_opened_at = None;
+        self.hidden_in_tray = false;
+        self.was_minimized = false;
+
+        let saved = self.saved_window_state.take().unwrap_or(SavedWindowState {
+            outer_pos: self.last_normal_outer_pos,
+            inner_size: self.last_normal_inner_size,
+            maximized: self.last_normal_maximized,
+            was_hidden_in_tray: false,
+            was_minimized: false,
+            previous_foreground_hwnd: None,
+        });
+
+        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+            egui::WindowLevel::Normal,
+        ));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(NORMAL_MIN_INNER_SIZE));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(saved.inner_size));
+        if let Some(pos) = saved.outer_pos {
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        if saved.maximized {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        self.pending_foreground_focus = true;
+        ctx.request_repaint();
+        self.applied_capture_protection = None;
+
+        if let Some(id) = open_entry_id {
+            self.reveal_entry_from_search(id);
+        }
+    }
+
+    fn handle_tray_and_window_lifecycle(&mut self, ctx: &egui::Context) {
+        // Handle close (`×`) button interception when close-to-tray or Quick-Search is active.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_app_exit {
+            if self.quick_search_active {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.dismiss_quick_search(ctx);
+            } else if self.close_to_tray
+                && SystemTrayHost::is_supported_platform()
+                && !self.has_blocking_crypto_task()
+            {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.hide_to_tray(ctx, true);
+            }
+        }
+
+        while let Some(event) = self.system_tray.try_recv() {
+            match event {
+                TrayEvent::ShowMainWindow => {
+                    self.restore_from_tray(ctx);
+                }
+                TrayEvent::HideToTray => {
+                    if self.quick_search_active {
+                        self.dismiss_quick_search(ctx);
+                    } else if !self.hidden_in_tray {
+                        self.hide_to_tray(ctx, true);
+                    }
+                }
+                TrayEvent::SummonQuickSearch { prev_foreground } => {
+                    self.toggle_quick_search(ctx, prev_foreground);
+                }
+                TrayEvent::LockVault => {
+                    if self.session.is_some() {
+                        if self.has_blocking_crypto_task() {
+                            self.deferred_os_lock = Some("Locked from system tray");
+                        } else {
+                            self.lock_vault_with_notice("Locked from system tray");
+                        }
+                    }
+                }
+                TrayEvent::ClearClipboard => {
+                    self.clear_clipboard(true);
+                }
+                TrayEvent::Quit => {
+                    if self.has_blocking_crypto_task() {
+                        self.restore_from_tray(ctx);
+                        self.show_toast(
+                            "Please wait for the active vault operation to finish before quitting",
+                            ToastKind::Info,
+                        );
+                    } else {
+                        self.allow_app_exit = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        if self.hidden_in_tray {
+                            if let Some(hwnd) = self.window_hwnd {
+                                wake_hidden_window(hwnd);
+                            }
+                        }
+                        ctx.request_repaint();
+                    }
+                }
+            }
+        }
+    }
+
+    fn sync_tray_runtime_state(&self) {
+        let needs_background_tick = self.allow_app_exit
+            || self.session.is_some()
+            || self.clipboard_auto_clear.is_some()
+            || self.pending_auth.is_some()
+            || self.pending_rekey.is_some()
+            || self.pending_export.is_some()
+            || self.pending_import.is_some()
+            || self.pending_breach.is_some()
+            || self.pending_hello_unlock.is_some()
+            || self.pending_hello_enroll.is_some();
+
+        self.system_tray.update_state(TrayRuntimeState {
+            is_unlocked: self.session.is_some(),
+            hidden_in_tray: self.hidden_in_tray,
+            quick_search_active: self.quick_search_active,
+            has_clipboard_secret: self.copied_secret_to_clipboard
+                || self.clipboard_auto_clear.is_some(),
+            needs_background_tick,
+        });
     }
 
     pub(super) fn set_screen_capture_protection_enabled(&mut self, enabled: bool, notify: bool) {
@@ -1508,17 +1970,25 @@ impl PasswordManagerApp {
             }
         }
 
-        let is_minimized = ctx.input(|i| i.viewport().minimized == Some(true))
-            || self.window_hwnd.is_some_and(is_window_minimized);
-        if is_minimized
-            && !self.was_minimized
+        let is_minimized = !self.hidden_in_tray
+            && !self.quick_search_active
+            && (ctx.input(|i| i.viewport().minimized == Some(true))
+                || self.window_hwnd.is_some_and(is_window_minimized));
+        let just_minimized = is_minimized && !self.was_minimized;
+        if just_minimized
             && self
                 .session
                 .as_ref()
                 .is_some_and(|s| s.data.settings.lock_on_minimize)
             && triggered_reason.is_none()
         {
-            triggered_reason = Some("Auto-locked on minimize");
+            triggered_reason = Some(
+                if self.minimize_to_tray && SystemTrayHost::is_supported_platform() {
+                    "Auto-locked on minimize to tray"
+                } else {
+                    "Auto-locked on minimize"
+                },
+            );
         }
         self.was_minimized = is_minimized;
 
@@ -1537,12 +2007,19 @@ impl PasswordManagerApp {
             }
         }
 
-        // Keep a lightweight 1s safety check active when unlocked with lock-on-minimize
-        // even if inactivity auto-lock is disabled (e.g. Win+D / Win+M minimize).
-        if self
-            .session
-            .as_ref()
-            .is_some_and(|s| s.data.settings.lock_on_minimize)
+        if just_minimized && self.minimize_to_tray && SystemTrayHost::is_supported_platform() {
+            self.hide_to_tray(ctx, false);
+        }
+
+        // Keep a lightweight 1s safety check active when visible and either lock-on-minimize
+        // or minimize-to-tray is enabled (e.g. Win+D / Win+M minimize).
+        if !self.hidden_in_tray
+            && !self.quick_search_active
+            && (self.minimize_to_tray
+                || self
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.data.settings.lock_on_minimize))
         {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
@@ -1560,6 +2037,12 @@ impl PasswordManagerApp {
         self.search_dropdown_open = false;
         self.search_highlight_idx = 0;
         self.search_bar_rect = None;
+        self.quick_search_query.clear();
+        self.quick_search_highlight_idx = 0;
+        self.quick_search_feedback = None;
+        if self.quick_search_active {
+            self.quick_search_needs_focus = true;
+        }
         self.kind_filter = None;
         self.selected_entry_id = None;
         self.reset_detail_view_state();
@@ -1614,6 +2097,10 @@ impl PasswordManagerApp {
         let password = self.master_input.clone();
         let chosen_theme = self.theme_mode;
         let chosen_capture_protection = self.screen_capture_protection;
+        let chosen_min_to_tray = self.minimize_to_tray;
+        let chosen_close_to_tray = self.close_to_tray;
+        let chosen_hk_enabled = self.quick_search_hotkey_enabled;
+        let chosen_hk = self.quick_search_hotkey;
         let (tx, rx) = mpsc::channel();
 
         std::thread::spawn(move || {
@@ -1621,6 +2108,10 @@ impl PasswordManagerApp {
             let res = create_new_vault(&path, &pw).map(|mut session| {
                 session.data.settings.theme = chosen_theme;
                 session.data.settings.screen_capture_protection = chosen_capture_protection;
+                session.data.settings.minimize_to_tray = chosen_min_to_tray;
+                session.data.settings.close_to_tray = chosen_close_to_tray;
+                session.data.settings.quick_search_hotkey_enabled = chosen_hk_enabled;
+                session.data.settings.quick_search_hotkey = chosen_hk;
                 let _ = save_session(&path, &session);
                 session
             });
@@ -1698,6 +2189,12 @@ impl PasswordManagerApp {
         }
         self.theme_mode = session.data.settings.theme;
         self.screen_capture_protection = session.data.settings.screen_capture_protection;
+        self.minimize_to_tray = session.data.settings.minimize_to_tray;
+        self.close_to_tray = session.data.settings.close_to_tray;
+        self.quick_search_hotkey_enabled = session.data.settings.quick_search_hotkey_enabled;
+        self.quick_search_hotkey = session.data.settings.quick_search_hotkey;
+        self.system_tray
+            .update_hotkey(self.quick_search_hotkey_enabled, self.quick_search_hotkey);
         self.applied_capture_protection = None;
         if let BrowserChoice::Custom(ref p) = session.data.settings.preferred_browser {
             self.custom_browser_input.clone_from(p);
@@ -1714,6 +2211,9 @@ impl PasswordManagerApp {
         self.confirm_input.zeroize();
         self.auth_error = None;
         self.last_activity = Instant::now();
+        if self.quick_search_active {
+            self.quick_search_needs_focus = true;
+        }
 
         if let Some(first) = self.filtered_entries().first() {
             self.selected_entry_id = Some(first.id.clone());
@@ -2241,10 +2741,35 @@ impl PasswordManagerApp {
     }
 
     pub(super) fn global_search_results(&self) -> Vec<PasswordEntry> {
+        self.search_entries_for_query(&self.search_query)
+    }
+
+    pub(super) fn quick_search_default_entries(&self) -> Vec<PasswordEntry> {
         let Some(session) = &self.session else {
             return Vec::new();
         };
-        let query = self.search_query.trim().to_lowercase();
+        let mut entries: Vec<PasswordEntry> = session
+            .data
+            .entries
+            .iter()
+            .filter(|e| !e.is_deleted())
+            .cloned()
+            .collect();
+        entries.sort_by(|a, b| {
+            b.favorite
+                .cmp(&a.favorite)
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+        });
+        entries.truncate(15);
+        entries
+    }
+
+    pub(super) fn search_entries_for_query(&self, raw_query: &str) -> Vec<PasswordEntry> {
+        let Some(session) = &self.session else {
+            return Vec::new();
+        };
+        let query = raw_query.trim().to_lowercase();
         if query.is_empty() {
             return Vec::new();
         }
@@ -2501,11 +3026,31 @@ impl Drop for PasswordManagerApp {
 impl eframe::App for PasswordManagerApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.sync_capture_protection(frame);
+        if self.pending_foreground_focus && !self.hidden_in_tray {
+            self.pending_foreground_focus = false;
+            if let Some(hwnd) = self.window_hwnd {
+                force_foreground_window(hwnd);
+            }
+        }
+        self.record_normal_window_geometry(ctx);
+        self.handle_tray_and_window_lifecycle(ctx);
         self.check_os_security_events(ctx);
         self.poll_background_tasks(ctx);
         self.track_inactivity(ctx);
         self.check_clipboard_auto_clear(ctx);
+        self.sync_tray_runtime_state();
+
+        if self.hidden_in_tray && !self.quick_search_active {
+            return;
+        }
+
         let palette = self.ensure_theme(ctx);
+
+        if self.quick_search_active {
+            self.render_quick_search_overlay(ctx, &palette);
+            self.render_toast(ctx, &palette);
+            return;
+        }
 
         if self.session.is_none() {
             self.render_lock_screen(ctx, &palette);

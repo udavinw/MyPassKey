@@ -13,7 +13,7 @@ use crate::crypto::{
     encrypt_backup_with_password, encrypt_with_key, generate_salt, CryptoError, KdfParams, KEY_LEN,
     SALT_LEN,
 };
-use crate::model::{ThemeMode, VaultData};
+use crate::model::{QuickSearchHotkey, ThemeMode, VaultData};
 
 pub const VAULT_DEFAULT_FILENAME: &str = "vault.mpk";
 
@@ -53,17 +53,25 @@ impl From<CryptoError> for VaultError {
 }
 
 /// Non-sensitive local preferences storing only the user's chosen vault path, UI theme,
-/// and startup screen-capture protection state.
+/// startup screen-capture protection state, and system tray / global hotkey preferences.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub vault_path: Option<String>,
     #[serde(default)]
     pub last_theme: ThemeMode,
-    #[serde(default = "default_capture_protection")]
+    #[serde(default = "default_true")]
     pub screen_capture_protection: bool,
+    #[serde(default = "default_true")]
+    pub minimize_to_tray: bool,
+    #[serde(default)]
+    pub close_to_tray: bool,
+    #[serde(default = "default_true")]
+    pub quick_search_hotkey_enabled: bool,
+    #[serde(default)]
+    pub quick_search_hotkey: QuickSearchHotkey,
 }
 
-const fn default_capture_protection() -> bool {
+const fn default_true() -> bool {
     true
 }
 
@@ -72,7 +80,11 @@ impl Default for AppConfig {
         Self {
             vault_path: None,
             last_theme: ThemeMode::default(),
-            screen_capture_protection: default_capture_protection(),
+            screen_capture_protection: true,
+            minimize_to_tray: true,
+            close_to_tray: false,
+            quick_search_hotkey_enabled: true,
+            quick_search_hotkey: QuickSearchHotkey::default(),
         }
     }
 }

@@ -4,6 +4,7 @@
 
 mod icons;
 mod os_security;
+mod system_tray;
 mod theme;
 mod ui;
 mod windows_hello;

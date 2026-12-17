@@ -138,6 +138,19 @@ impl OsSessionMonitor {
     pub fn try_recv(&self) -> Option<OsLockEvent> {
         self.rx.try_recv().ok()
     }
+
+    /// Registers the native main window handle so OS lock/sleep events can wake a hidden-in-tray
+    /// window immediately to zeroize session memory.
+    pub fn set_main_hwnd(&self, hwnd_raw: isize) {
+        #[cfg(windows)]
+        if let Some(inner) = &self.inner {
+            inner.set_main_hwnd(hwnd_raw);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = hwnd_raw;
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -182,6 +195,7 @@ mod win_ffi {
     struct ThreadWindowState {
         tx: Sender<OsLockEvent>,
         egui_ctx: egui::Context,
+        main_hwnd: Arc<AtomicIsize>,
         wts_registered: bool,
         power_notify: HPOWERNOTIFY,
     }
@@ -192,11 +206,16 @@ mod win_ffi {
 
     pub(super) struct MonitorHandle {
         hwnd: Arc<AtomicIsize>,
+        main_hwnd: Arc<AtomicIsize>,
         stop_requested: Arc<AtomicBool>,
         join_handle: Option<JoinHandle<()>>,
     }
 
     impl MonitorHandle {
+        pub(super) fn set_main_hwnd(&self, hwnd_raw: isize) {
+            self.main_hwnd.store(hwnd_raw, Ordering::SeqCst);
+        }
+
         pub(super) fn shutdown(mut self) {
             self.stop_requested.store(true, Ordering::SeqCst);
             let raw = self.hwnd.load(Ordering::SeqCst);
@@ -257,15 +276,17 @@ mod win_ffi {
     pub(super) fn spawn_monitor(egui_ctx: egui::Context) -> (Receiver<OsLockEvent>, MonitorHandle) {
         let (tx, rx) = mpsc::channel();
         let hwnd_slot = Arc::new(AtomicIsize::new(0));
+        let main_hwnd_slot = Arc::new(AtomicIsize::new(0));
         let stop_requested = Arc::new(AtomicBool::new(false));
 
         let hwnd_thread = Arc::clone(&hwnd_slot);
+        let main_hwnd_thread = Arc::clone(&main_hwnd_slot);
         let stop_thread = Arc::clone(&stop_requested);
 
         let join_handle = thread::Builder::new()
             .name("mypasskey-os-session-monitor".to_owned())
             .spawn(move || {
-                run_monitor_loop(tx, egui_ctx, &hwnd_thread, &stop_thread);
+                run_monitor_loop(tx, egui_ctx, main_hwnd_thread, &hwnd_thread, &stop_thread);
             })
             .ok();
 
@@ -273,6 +294,7 @@ mod win_ffi {
             rx,
             MonitorHandle {
                 hwnd: hwnd_slot,
+                main_hwnd: main_hwnd_slot,
                 stop_requested,
                 join_handle,
             },
@@ -282,6 +304,7 @@ mod win_ffi {
     fn run_monitor_loop(
         tx: Sender<OsLockEvent>,
         egui_ctx: egui::Context,
+        main_hwnd: Arc<AtomicIsize>,
         hwnd_slot: &AtomicIsize,
         stop_requested: &AtomicBool,
     ) {
@@ -316,6 +339,7 @@ mod win_ffi {
             *cell.borrow_mut() = Some(ThreadWindowState {
                 tx,
                 egui_ctx,
+                main_hwnd,
                 wts_registered: false,
                 power_notify: 0,
             });
@@ -461,6 +485,10 @@ mod win_ffi {
         WINDOW_STATE.with(|cell| {
             if let Some(state) = cell.borrow().as_ref() {
                 let _ = state.tx.send(event);
+                let main_hwnd = state.main_hwnd.load(Ordering::SeqCst);
+                if main_hwnd != 0 {
+                    crate::system_tray::wake_hidden_window(main_hwnd);
+                }
                 state.egui_ctx.request_repaint();
             }
         });

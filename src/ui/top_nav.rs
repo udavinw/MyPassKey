@@ -10,6 +10,7 @@ use mypasskey::password_gen::generate_password;
 
 use crate::icons::{draw_app_logo, icon_button, paint_icon, Icon};
 use crate::os_security::CaptureProtectionStatus;
+use crate::system_tray::{HotkeyStatus, SystemTrayHost};
 use crate::theme::{bold_family, semibold_family, Palette, RADIUS_MD};
 
 use super::widgets::{mul_alpha, text_width, Btn};
@@ -347,8 +348,11 @@ impl PasswordManagerApp {
         let narrow = ctx.screen_rect().width() < 760.0;
         let capture_supported = CaptureProtectionStatus::is_supported_platform();
         let capture_active = self.capture_protection_status.is_active();
+        let tray_supported = SystemTrayHost::is_supported_platform();
+        let hotkey_status = self.hotkey_status();
         let mut trigger_clear_clip = false;
         let mut trigger_toggle_capture = false;
+        let mut trigger_quick_search = false;
 
         egui::TopBottomPanel::bottom("security_status_bar")
             .show_separator_line(false)
@@ -412,6 +416,43 @@ impl PasswordManagerApp {
                         .on_hover_text("Locks automatically after inactivity — change in Settings");
                         let (cr, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
                         paint_icon(ui.painter(), cr, Icon::Clock, p.text_muted);
+
+                        if tray_supported && !narrow {
+                            status_dot(ui, p);
+                            let (qs_label, qs_col, qs_tip) = match hotkey_status {
+                                HotkeyStatus::Active(hk) => (
+                                    format!("Quick Search ({})", hk.label()),
+                                    p.text_secondary,
+                                    "Click or press the global hotkey anywhere to summon the Quick-Search & Copy overlay.",
+                                ),
+                                HotkeyStatus::Conflict(hk) => (
+                                    format!("Hotkey conflict ({})", hk.label()),
+                                    p.warning,
+                                    "Another app is using this shortcut — change it in Settings, or click here to open Quick Search.",
+                                ),
+                                _ => (
+                                    "Quick Search".to_owned(),
+                                    p.text_muted,
+                                    "Click to open the Quick-Search & Copy overlay (enable global hotkey in Settings).",
+                                ),
+                            };
+                            let resp = ui
+                                .add(
+                                    egui::Label::new(
+                                        RichText::new(qs_label)
+                                            .font(FontId::new(11.5, semibold_family()))
+                                            .color(qs_col),
+                                    )
+                                    .sense(Sense::click()),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(qs_tip);
+                            if resp.clicked() {
+                                trigger_quick_search = true;
+                            }
+                            let (qir, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                            paint_icon(ui.painter(), qir, Icon::Search, qs_col);
+                        }
 
                         if capture_supported {
                             status_dot(ui, p);
@@ -478,6 +519,9 @@ impl PasswordManagerApp {
         }
         if trigger_toggle_capture {
             self.set_screen_capture_protection_enabled(!self.screen_capture_protection, true);
+        }
+        if trigger_quick_search {
+            self.open_quick_search(ctx, None);
         }
     }
 }

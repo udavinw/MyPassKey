@@ -6,12 +6,13 @@ use std::fs;
 
 use mypasskey::crypto::BACKUP_MAGIC;
 use mypasskey::model::{
-    ApiKeyDetails, CardDetails, CustomField, ItemKind, PasswordEntry, VaultData, WifiDetails,
+    ApiKeyDetails, CardDetails, CustomField, ItemKind, PasswordEntry, QuickSearchHotkey, VaultData,
+    VaultSettings, WifiDetails,
 };
 use mypasskey::storage::{
     apply_imported_vault, change_master_password, create_new_vault, export_encrypted_data,
-    read_encrypted_import, save_session, unlock_vault, unlock_vault_with_key, ImportMode,
-    VaultError,
+    read_encrypted_import, save_session, unlock_vault, unlock_vault_with_key, AppConfig,
+    ImportMode, VaultError,
 };
 
 #[test]
@@ -286,6 +287,53 @@ fn multi_item_types_custom_fields_and_tags_round_trip_encrypted() {
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5"
     );
     assert_eq!(reopened.data.entries[3].item_kind, ItemKind::SecureNote);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn tray_and_quick_search_settings_persist_and_remain_v1_compatible() {
+    let dir = std::env::temp_dir().join(format!("mypasskey_tray_{}", uuid::Uuid::new_v4()));
+    let vault_path = dir.join("tray.mpk");
+
+    // 1. Legacy v1.0.0 VaultSettings & AppConfig JSON without tray/hotkey fields deserialize cleanly.
+    let legacy_settings: VaultSettings =
+        serde_json::from_str(r#"{"theme":"Dark","auto_lock_minutes":5}"#).unwrap();
+    assert!(legacy_settings.minimize_to_tray);
+    assert!(!legacy_settings.close_to_tray);
+    assert!(legacy_settings.quick_search_hotkey_enabled);
+    assert_eq!(
+        legacy_settings.quick_search_hotkey,
+        QuickSearchHotkey::CtrlShiftSpace
+    );
+
+    let legacy_cfg: AppConfig =
+        serde_json::from_str(r#"{"vault_path":null,"last_theme":"Light"}"#).unwrap();
+    assert!(legacy_cfg.minimize_to_tray);
+    assert!(!legacy_cfg.close_to_tray);
+    assert!(legacy_cfg.quick_search_hotkey_enabled);
+    assert_eq!(
+        legacy_cfg.quick_search_hotkey,
+        QuickSearchHotkey::CtrlShiftSpace
+    );
+
+    // 2. Customized tray & global hotkey settings round-trip inside encrypted `.mpk` vault.
+    let mut session = create_new_vault(&vault_path, "TrayMaster#2026").unwrap();
+    session.data.settings.minimize_to_tray = false;
+    session.data.settings.close_to_tray = true;
+    session.data.settings.quick_search_hotkey_enabled = true;
+    session.data.settings.quick_search_hotkey = QuickSearchHotkey::CtrlAltK;
+    save_session(&vault_path, &session).unwrap();
+    drop(session);
+
+    let reopened = unlock_vault(&vault_path, "TrayMaster#2026").unwrap();
+    assert!(!reopened.data.settings.minimize_to_tray);
+    assert!(reopened.data.settings.close_to_tray);
+    assert!(reopened.data.settings.quick_search_hotkey_enabled);
+    assert_eq!(
+        reopened.data.settings.quick_search_hotkey,
+        QuickSearchHotkey::CtrlAltK
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
