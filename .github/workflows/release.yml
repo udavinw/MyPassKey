@@ -207,20 +207,20 @@ jobs:
           REL_MARK_REQUIRED: ${{ steps.plan.outputs.mark_required }}
           REL_REQUIRED_REASON: ${{ steps.plan.outputs.required_reason }}
         run: |
-          $argsList = @(
-            "-Version", $env:REL_VERSION,
-            "-BuildNumber", $env:REL_BUILD
-          )
+          $pkgParams = @{
+            Version     = $env:REL_VERSION
+            BuildNumber = [int]$env:REL_BUILD
+          }
           if ($env:REL_PREV_TAG -ne "") {
-            $argsList += @("-PreviousTag", $env:REL_PREV_TAG)
+            $pkgParams.PreviousTag = $env:REL_PREV_TAG
           }
           if ($env:REL_MARK_REQUIRED -eq "true") {
-            $argsList += "-MarkRequired"
+            $pkgParams.MarkRequired = $true
           }
           if ($env:REL_REQUIRED_REASON -ne "") {
-            $argsList += @("-RequiredReason", $env:REL_REQUIRED_REASON)
+            $pkgParams.RequiredReason = $env:REL_REQUIRED_REASON
           }
-          & ".\scripts\package-release.ps1" @argsList
+          & ".\scripts\package-release.ps1" @pkgParams
 
       - name: Verify docs/update.json against packaged build
         if: steps.plan.outputs.should_release == 'true'
