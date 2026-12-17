@@ -5,7 +5,8 @@
  */
 
 (() => {
-  const api = globalThis.browser ?? globalThis.chrome;
+  const usePromiseApi = typeof globalThis.browser !== "undefined";
+  const api = usePromiseApi ? globalThis.browser : globalThis.chrome;
   const BANNER_HOST_ID = "mypasskey-save-banner-host";
   let lastSubmittedSignature = "";
 
@@ -106,12 +107,18 @@
   }
 
   function sendRuntimeMessage(msg) {
+    if (usePromiseApi) {
+      return api.runtime.sendMessage(msg).catch(() => null);
+    }
     return new Promise((resolve) => {
       try {
-        const res = api.runtime.sendMessage(msg, (reply) => resolve(reply));
-        if (res && typeof res.then === "function") {
-          res.then(resolve).catch(() => resolve(null));
-        }
+        api.runtime.sendMessage(msg, (reply) => {
+          if (api.runtime.lastError) {
+            resolve(null);
+            return;
+          }
+          resolve(reply);
+        });
       } catch (_) {
         resolve(null);
       }
@@ -368,7 +375,30 @@
     true
   );
 
-  // Listen for SPA button clicks near a filled password input.
+  function isLikelyLoginSubmitButton(btn) {
+    const tag = (btn.tagName || "").toLowerCase();
+    const type = (btn.getAttribute("type") || "").toLowerCase();
+    if (type === "reset") return false;
+
+    const meta = `${btn.textContent || ""} ${btn.getAttribute("aria-label") || ""} ${btn.getAttribute("title") || ""} ${btn.getAttribute("name") || ""} ${btn.id || ""}`
+      .trim()
+      .toLowerCase();
+
+    // Ignore password visibility toggles, generators, copy/clear/cancel/back buttons.
+    if (/(show|hide|reveal|toggle|eye|visibility|generate|copy|clear|cancel|close|back|forgot|reset)/.test(meta)) {
+      return false;
+    }
+
+    if (tag === "input" && type === "submit") return true;
+    if (tag === "button" && (type === "submit" || (!type && Boolean(btn.closest("form"))))) {
+      return true;
+    }
+    return /(log ?in|sign ?in|sign ?up|register|continue|next|submit|create|save|confirm|enter|unlock)/.test(
+      meta
+    );
+  }
+
+  // Listen for SPA submit button clicks near a filled password input.
   document.addEventListener(
     "click",
     (ev) => {
@@ -376,7 +406,7 @@
         ev.target instanceof Element
           ? ev.target.closest('button, input[type="submit"], [role="button"]')
           : null;
-      if (!btn) return;
+      if (!btn || !isLikelyLoginSubmitButton(btn)) return;
       const form = btn.closest("form") || document;
       if (findPasswordInputs(form).some((el) => el.value && el.value.length > 0)) {
         captureLoginAttempt(form);

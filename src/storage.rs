@@ -80,6 +80,9 @@ pub struct AppConfig {
     pub skipped_update_version: Option<String>,
     #[serde(default)]
     pub required_update_floor: Option<RequiredUpdateFloor>,
+    /// Locally trusted custom browser executable path (never auto-trusted from untrusted vault files).
+    #[serde(default)]
+    pub trusted_custom_browser_path: Option<String>,
 }
 
 const fn default_true() -> bool {
@@ -101,6 +104,7 @@ impl Default for AppConfig {
             auto_check_updates: true,
             skipped_update_version: None,
             required_update_floor: None,
+            trusted_custom_browser_path: None,
         }
     }
 }
@@ -157,11 +161,8 @@ pub fn save_app_config(cfg: &AppConfig) {
     let Some(path) = config_file_path() else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(json) = serde_json::to_string_pretty(cfg) {
-        let _ = fs::write(path, json);
+    if let Ok(json) = serde_json::to_vec_pretty(cfg) {
+        let _ = write_private_file_atomic(&path, &json);
     }
 }
 
@@ -432,6 +433,23 @@ fn save_vault_data(
     atomic_write_bytes(path, &encrypted)
 }
 
+/// Atomically writes `bytes` to `path` and restricts permissions to owner-only (`0600`) on Unix.
+pub fn write_private_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
+    atomic_write_bytes(path, bytes)
+}
+
+fn set_owner_only_permissions(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
 fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -444,6 +462,7 @@ fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
     {
         let mut file = File::create(&tmp_path)
             .map_err(|e| VaultError::Io(format!("Could not create temp file: {e}")))?;
+        set_owner_only_permissions(&tmp_path);
         if let Err(e) = file.write_all(bytes) {
             let _ = fs::remove_file(&tmp_path);
             return Err(VaultError::Io(format!("Could not write data: {e}")));

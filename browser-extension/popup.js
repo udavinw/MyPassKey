@@ -2,7 +2,8 @@
  * MyPassKey Browser Extension — Popup Controller
  */
 
-const api = globalThis.browser ?? globalThis.chrome;
+const usePromiseApi = typeof globalThis.browser !== "undefined";
+const api = usePromiseApi ? globalThis.browser : globalThis.chrome;
 
 const statusPill = document.getElementById("status-pill");
 const errorBox = document.getElementById("error-box");
@@ -52,12 +53,18 @@ function hideError() {
 }
 
 function sendBg(msg) {
+  if (usePromiseApi) {
+    return api.runtime.sendMessage(msg).catch(() => null);
+  }
   return new Promise((resolve) => {
     try {
-      const res = api.runtime.sendMessage(msg, (reply) => resolve(reply));
-      if (res && typeof res.then === "function") {
-        res.then(resolve).catch(() => resolve(null));
-      }
+      api.runtime.sendMessage(msg, (reply) => {
+        if (api.runtime.lastError) {
+          resolve(null);
+          return;
+        }
+        resolve(reply);
+      });
     } catch (_) {
       resolve(null);
     }
@@ -65,12 +72,18 @@ function sendBg(msg) {
 }
 
 function sendTab(tabId, msg) {
+  if (usePromiseApi) {
+    return api.tabs.sendMessage(tabId, msg).catch(() => null);
+  }
   return new Promise((resolve) => {
     try {
-      const res = api.tabs.sendMessage(tabId, msg, (reply) => resolve(reply));
-      if (res && typeof res.then === "function") {
-        res.then(resolve).catch(() => resolve(null));
-      }
+      api.tabs.sendMessage(tabId, msg, (reply) => {
+        if (api.runtime.lastError) {
+          resolve(null);
+          return;
+        }
+        resolve(reply);
+      });
     } catch (_) {
       resolve(null);
     }
@@ -78,9 +91,26 @@ function sendTab(tabId, msg) {
 }
 
 async function queryActiveTab() {
+  if (usePromiseApi) {
+    try {
+      const tabs = await api.tabs.query({ active: true, currentWindow: true });
+      return Array.isArray(tabs) ? tabs[0] : null;
+    } catch (_) {
+      return null;
+    }
+  }
   const tabs = await new Promise((resolve) => {
-    const res = api.tabs.query({ active: true, currentWindow: true }, resolve);
-    if (res && typeof res.then === "function") res.then(resolve);
+    try {
+      api.tabs.query({ active: true, currentWindow: true }, (res) => {
+        if (api.runtime.lastError) {
+          resolve([]);
+          return;
+        }
+        resolve(res || []);
+      });
+    } catch (_) {
+      resolve([]);
+    }
   });
   return Array.isArray(tabs) ? tabs[0] : null;
 }
@@ -179,15 +209,20 @@ async function handleAutofill(entryId) {
 async function handleCopyPassword(entryId) {
   if (!activeTab || !activeTab.url) return;
   const resp = await sendBg({
-    type: "get_credential",
+    type: "copy_credential_password",
     id: entryId,
     url: activeTab.url,
   });
-  if (!resp || !resp.ok || !resp.data || !resp.data.credential) {
-    setToast((resp && resp.error) || "Could not load password");
+  if (!resp || !resp.ok || !resp.data) {
+    setToast((resp && resp.error) || "Could not copy password");
     return;
   }
-  await copyText(resp.data.credential.password, "Password");
+  const secs = resp.data.clear_seconds || 0;
+  setToast(
+    secs > 0
+      ? `Password copied (auto-clears in ${secs}s)`
+      : "Password copied securely"
+  );
 }
 
 async function generateNewPassword() {
@@ -230,6 +265,7 @@ async function loadState() {
     const pendingResp = await sendBg({
       type: "get_pending_save",
       tabId: activeTab.id,
+      url: activeTab.url || "",
     });
     if (pendingResp && pendingResp.ok && pendingResp.pending) {
       const p = pendingResp.pending;
@@ -271,6 +307,7 @@ btnPendingSave.addEventListener("click", async () => {
   const resp = await sendBg({
     type: "confirm_pending_save",
     tabId: activeTab.id,
+    url: activeTab.url || "",
   });
   if (resp && resp.ok) {
     pendingCard.classList.add("hidden");
@@ -290,8 +327,23 @@ btnPendingDismiss.addEventListener("click", async () => {
 
 btnGen.addEventListener("click", generateNewPassword);
 btnGenRegen.addEventListener("click", generateNewPassword);
-btnGenCopy.addEventListener("click", () => {
-  if (currentGenerated) copyText(currentGenerated, "Password");
+btnGenCopy.addEventListener("click", async () => {
+  if (!currentGenerated) return;
+  const resp = await sendBg({
+    type: "copy_secret",
+    secret: currentGenerated,
+    label: "Password",
+  });
+  if (resp && resp.ok && resp.data) {
+    const secs = resp.data.clear_seconds || 0;
+    setToast(
+      secs > 0
+        ? `Password copied (auto-clears in ${secs}s)`
+        : "Password copied securely"
+    );
+  } else {
+    await copyText(currentGenerated, "Password");
+  }
 });
 
 btnToggleAdd.addEventListener("click", async () => {

@@ -102,6 +102,23 @@ pub fn is_window_minimized(hwnd_raw: isize) -> bool {
     }
 }
 
+/// Copies a sensitive secret to the OS clipboard while excluding it from Windows Clipboard
+/// History (`Win+V`), Cloud Clipboard sync, and clipboard monitoring tools.
+///
+/// Returns `Ok(true)` if the OS-private clipboard write succeeded, or `Ok(false)` on platforms
+/// where callers should fall back to standard cross-platform clipboard writing (`arboard`).
+pub fn copy_secret_excluding_history(text: &str) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        win_ffi::copy_secret_excluding_history(text).map(|()| true)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = text;
+        Ok(false)
+    }
+}
+
 /// Background OS session & power state monitor.
 ///
 /// On Windows, runs a lightweight hidden top-level helper window on a dedicated thread
@@ -172,8 +189,16 @@ mod win_ffi {
     use std::sync::Arc;
     use std::thread::{self, JoinHandle};
 
-    use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::Foundation::{
+        GetLastError, GlobalFree, HANDLE, HWND, LPARAM, LRESULT, WPARAM,
+    };
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Memory::{
+        GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+    };
     use windows_sys::Win32::System::Power::{
         RegisterSuspendResumeNotification, UnregisterSuspendResumeNotification, HPOWERNOTIFY,
     };
@@ -187,6 +212,7 @@ mod win_ffi {
         WDA_MONITOR, WDA_NONE, WM_CLOSE, WM_DESTROY, WM_POWERBROADCAST, WM_WTSSESSION_CHANGE,
         WNDCLASSW, WS_OVERLAPPED, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK,
     };
+    use zeroize::Zeroize;
 
     use super::{CaptureProtectionStatus, OsLockEvent};
 
@@ -271,6 +297,105 @@ mod win_ffi {
         }
         // SAFETY: `IsIconic` safely queries the minimized state of a valid HWND.
         unsafe { IsIconic(hwnd_raw as HWND) != 0 }
+    }
+
+    const CF_UNICODETEXT: u32 = 13;
+
+    fn set_clipboard_global_bytes(format_id: u32, bytes: &[u8]) -> Result<(), String> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        // SAFETY: `GlobalAlloc(GMEM_MOVEABLE, len)` returns a valid movable HGLOBAL or null.
+        let hmem = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) };
+        if hmem.is_null() {
+            return Err("GlobalAlloc failed while writing to clipboard.".to_owned());
+        }
+        // SAFETY: `hmem` is a freshly allocated movable handle of size `bytes.len()`.
+        let dst = unsafe { GlobalLock(hmem) };
+        if dst.is_null() {
+            // SAFETY: `hmem` has not been transferred to the clipboard; free it on error.
+            unsafe {
+                GlobalFree(hmem);
+            }
+            return Err("GlobalLock failed while writing to clipboard.".to_owned());
+        }
+        // SAFETY: `dst` points to `bytes.len()` writable bytes owned exclusively by this call.
+        unsafe {
+            ptr::copy_nonoverlapping(bytes.as_ptr(), dst.cast::<u8>(), bytes.len());
+            GlobalUnlock(hmem);
+        }
+        // SAFETY: Clipboard is currently open by the calling thread; on success ownership of
+        // `hmem` transfers to the OS clipboard, and on failure we free `hmem`.
+        let set_ok = unsafe { SetClipboardData(format_id, hmem as HANDLE) };
+        if set_ok.is_null() {
+            // SAFETY: `SetClipboardData` failed, so we still own `hmem`.
+            unsafe {
+                let code = GetLastError();
+                GlobalFree(hmem);
+                return Err(format!("SetClipboardData failed (error {code})"));
+            }
+        }
+        Ok(())
+    }
+
+    fn set_clipboard_privacy_dword(format_name: &str, value: u32) {
+        let wide: Vec<u16> = format_name
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: `wide` is a valid NUL-terminated UTF-16 string.
+        let fmt = unsafe { RegisterClipboardFormatW(wide.as_ptr()) };
+        if fmt != 0 {
+            let _ = set_clipboard_global_bytes(fmt, &value.to_le_bytes());
+        }
+    }
+
+    pub(super) fn copy_secret_excluding_history(text: &str) -> Result<(), String> {
+        let mut wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+
+        // Retry briefly in case another app momentarily holds the Windows clipboard lock.
+        let mut opened = false;
+        for _ in 0..6 {
+            // SAFETY: Passing null associates the open clipboard with the current task.
+            if unsafe { OpenClipboard(ptr::null_mut()) } != 0 {
+                opened = true;
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if !opened {
+            wide.zeroize();
+            return Err("Could not open Windows clipboard (in use by another app).".to_owned());
+        }
+
+        let result = (|| {
+            // SAFETY: Clipboard is open on the current thread.
+            if unsafe { EmptyClipboard() } == 0 {
+                // SAFETY: Reads the calling thread's Win32 error code.
+                let code = unsafe { GetLastError() };
+                return Err(format!("EmptyClipboard failed (error {code})"));
+            }
+
+            let byte_len = wide.len() * std::mem::size_of::<u16>();
+            // SAFETY: `wide` is a live slice of `u16`; viewing it as `byte_len` bytes for copying
+            // into `CF_UNICODETEXT` is valid on little-endian Windows.
+            let raw_bytes =
+                unsafe { std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), byte_len) };
+            set_clipboard_global_bytes(CF_UNICODETEXT, raw_bytes)?;
+
+            // Exclude secret from Windows 10/11 Clipboard History (Win+V), Cloud Sync, and monitors.
+            set_clipboard_privacy_dword("ExcludeClipboardContentFromMonitorProcessing", 0);
+            set_clipboard_privacy_dword("CanIncludeInClipboardHistory", 0);
+            set_clipboard_privacy_dword("CanUploadToCloudClipboard", 0);
+            Ok(())
+        })();
+
+        // SAFETY: Matches the successful `OpenClipboard` call above.
+        unsafe {
+            CloseClipboard();
+        }
+        wide.zeroize();
+        result
     }
 
     pub(super) fn spawn_monitor(egui_ctx: egui::Context) -> (Receiver<OsLockEvent>, MonitorHandle) {

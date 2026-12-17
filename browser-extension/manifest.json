@@ -12,8 +12,7 @@
   "permissions": [
     "nativeMessaging",
     "activeTab",
-    "tabs",
-    "storage"
+    "tabs"
   ],
   "host_permissions": [
     "http://*/*",

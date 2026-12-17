@@ -264,15 +264,8 @@ fn store_credential_in_dir(
         .map_err(|e| HelloError::Io(format!("Failed to encode credential envelope: {e}")))?;
 
     let dest = dir.join(format!("{vault_id}.mpkhello"));
-    let tmp = dir.join(format!("{vault_id}.mpkhello.tmp"));
-    fs::write(&tmp, &json).map_err(|e| HelloError::Io(e.to_string()))?;
-    if fs::rename(&tmp, &dest).is_err() {
-        let _ = fs::remove_file(&dest);
-        fs::rename(&tmp, &dest).map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            HelloError::Io(e.to_string())
-        })?;
-    }
+    mypasskey::storage::write_private_file_atomic(&dest, &json)
+        .map_err(|e| HelloError::Io(e.to_string()))?;
     Ok(())
 }
 

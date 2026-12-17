@@ -3,10 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>MyPassKey â€” Fast, Offline Encrypted Password Manager for Windows</title>
+    <title>MyPassKey &mdash; Fast, Offline Encrypted Password Manager for Windows</title>
     <meta
       name="description"
-      content="Download MyPassKey v1.1.0 â€” a pure-Rust, local-first Windows desktop password manager secured with app-bound Argon2id, AES-256-GCM, Windows Hello, System Tray Quick-Search, and Browser Extension Native Messaging."
+      content="Download MyPassKey v1.1.0 &mdash; a pure-Rust, local-first Windows desktop password manager secured with app-bound Argon2id, AES-256-GCM, Windows Hello, System Tray Quick-Search, and Browser Extension Native Messaging."
     />
     <link rel="icon" href="favicon.ico" />
     <link rel="stylesheet" href="styles.css" />
@@ -41,12 +41,12 @@
           <img src="logo.png" alt="MyPassKey Shield Key" class="hero-logo" />
           <div class="eyebrow">
             <span class="dot" aria-hidden="true"></span>
-            <span>Release v1.1.0 Â· Build 2 Â· Windows 10 / 11 (64-bit) Â· Local-First</span>
+            <span>Release v1.1.0 &middot; Build 2 &middot; Windows 10 / 11 (64-bit) &middot; Local-First</span>
           </div>
           <h1>Your passwords, sealed on your device.</h1>
           <p class="hero-sub">
             MyPassKey is a fast, native desktop password manager built in pure Rust.
-            Every credential is encrypted locally with app-bound Argon2id and AES-256-GCM â€”
+            Every credential is encrypted locally with app-bound Argon2id and AES-256-GCM &mdash;
             no cloud accounts, no subscriptions, and zero telemetry.
           </p>
 
@@ -74,11 +74,11 @@
 
           <div class="hero-meta">
             <span>Windows x64 Native Binary</span>
-            <span>Â·</span>
+            <span>&middot;</span>
             <span id="meta-size">~4.2 MB Installer</span>
-            <span>Â·</span>
+            <span>&middot;</span>
             <span>Zero Runtime Dependencies</span>
-            <span>Â·</span>
+            <span>&middot;</span>
             <a href="#verify" style="color: #a5aaff;">SHA-256 Checksums</a>
           </div>
 
@@ -90,7 +90,7 @@
                 <span>MyPassKey</span>
               </div>
               <div class="preview-search">
-                <span>Search vaultâ€¦</span>
+                <span>Search vault&hellip;</span>
                 <span class="mono">Ctrl K</span>
               </div>
               <div class="preview-actions">
@@ -127,7 +127,7 @@
                 <table class="preview-table">
                   <thead>
                     <tr>
-                      <th>Title â†‘</th>
+                      <th>Title &uarr;</th>
                       <th>User Name</th>
                       <th>Password</th>
                       <th>URL</th>
@@ -138,28 +138,28 @@
                     <tr class="selected">
                       <td><strong>GitHub</strong></td>
                       <td>dev@udavinwijesundara.com</td>
-                      <td class="mono muted">â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢</td>
+                      <td class="mono muted">&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;</td>
                       <td class="url">https://github.com</td>
                       <td class="muted">2FA recovery saved</td>
                     </tr>
                     <tr>
                       <td><strong>Gmail</strong></td>
                       <td>hello@gmail.com</td>
-                      <td class="mono muted">â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢</td>
+                      <td class="mono muted">&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;</td>
                       <td class="url">https://mail.google.com</td>
                       <td class="muted">Primary inbox</td>
                     </tr>
                     <tr>
                       <td><strong>Cloudflare</strong></td>
                       <td>admin@udavinwijesundara.com</td>
-                      <td class="mono muted">â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢</td>
+                      <td class="mono muted">&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;</td>
                       <td class="url">https://dash.cloudflare.com</td>
                       <td class="muted">DNS &amp; edge</td>
                     </tr>
                     <tr>
                       <td><strong>Online Banking</strong></td>
                       <td>personal.vault</td>
-                      <td class="mono muted">â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢</td>
+                      <td class="mono muted">&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;</td>
                       <td class="url">https://bank.example.com</td>
                       <td class="muted">Hardware token</td>
                     </tr>
@@ -168,8 +168,8 @@
               </div>
             </div>
             <div class="preview-status">
-              <span><span class="ok">Encrypted locally</span> Â· AES-256-GCM Â· Argon2id Â· vault.mpk</span>
-              <span>Double-click User/Pass to copy Â· Double-click URL to open</span>
+              <span><span class="ok">Encrypted locally</span> &middot; AES-256-GCM &middot; Argon2id &middot; vault.mpk</span>
+              <span>Double-click User/Pass to copy &middot; Double-click URL to open</span>
             </div>
           </div>
         </div>
@@ -223,7 +223,7 @@
               <h3>Encrypted Export &amp; Restore</h3>
               <p>
                 Export portable <code class="mono">.mpkbackup</code> archives encrypted with
-                your Master Password â€” unreadable outside MyPassKey, with Merge or Replace restore.
+                your Master Password &mdash; unreadable outside MyPassKey, with Merge or Replace restore.
               </p>
             </article>
             <article class="card">
@@ -292,7 +292,7 @@
                 <p>
                   Writes go to a sibling <code class="mono">.tmp</code> file with
                   <code class="mono">sync_all()</code> before replacing your
-                  <code class="mono">.mpk</code> vault â€” preventing corruption on power loss.
+                  <code class="mono">.mpk</code> vault &mdash; preventing corruption on power loss.
                 </p>
               </div>
             </div>
@@ -303,7 +303,7 @@
       <section id="download">
         <div class="container">
           <div class="section-header">
-            <div class="section-kicker">Public Release v1.0.0</div>
+            <div class="section-kicker">Public Release v1.1.0</div>
             <h2>Download MyPassKey for Windows</h2>
             <p>
               Choose the guided Windows Setup wizard or the no-install Portable ZIP edition.
@@ -318,7 +318,7 @@
                   <span class="badge-rec">Recommended</span>
                 </div>
                 <p style="color: var(--text-secondary); font-size: 0.9rem;">
-                  Standard Next â†’ Install wizard with Start Menu &amp; Desktop shortcuts and
+                  Standard Next &rarr; Install wizard with Start Menu &amp; Desktop shortcuts and
                   clean Windows uninstaller.
                 </p>
                 <ul class="dl-list">
@@ -349,7 +349,7 @@
                   <span class="version-pill">No Install</span>
                 </div>
                 <p style="color: var(--text-secondary); font-size: 0.9rem;">
-                  Single standalone executable inside a ZIP archive â€” ideal for USB drives or
+                  Single standalone executable inside a ZIP archive &mdash; ideal for USB drives or
                   running without modifying Windows.
                 </p>
                 <ul class="dl-list">
@@ -378,7 +378,7 @@
             <strong>Windows SmartScreen Note:</strong> Because MyPassKey is an independent
             open-source release without a paid Authenticode EV certificate, Windows Defender
             SmartScreen may show a one-time <em>"Windows protected your PC"</em> prompt on
-            first launch. Click <strong>More info â†’ Run anyway</strong>, and optionally verify
+            first launch. Click <strong>More info &rarr; Run anyway</strong>, and optionally verify
             your download against the SHA-256 hash above:
             <div class="verify-cmd">
               <code class="mono">Get-FileHash .\MyPassKey-Setup-1.1.0-x64.exe -Algorithm SHA256</code>
@@ -402,7 +402,7 @@
           <a href="https://udavinwijesundara.com" target="_blank" rel="noopener noreferrer" style="color: var(--text-primary); font-weight: 600;">
             Udavin Wijesundara
           </a>
-          Â·
+          &middot;
           <a href="https://udavinwijesundara.com" target="_blank" rel="noopener noreferrer" style="color: #a5aaff;">
             udavinwijesundara.com
           </a>

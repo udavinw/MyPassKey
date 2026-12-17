@@ -1,5 +1,8 @@
 //! CSPRNG password & Diceware passphrase generator, plus Shannon-style strength estimator.
 
+use std::collections::HashSet;
+use std::sync::OnceLock;
+
 use rand::{rngs::OsRng, seq::SliceRandom, Rng};
 
 use crate::wordlist::WORDLIST;
@@ -600,7 +603,7 @@ fn find_dictionary_and_leet_matches(chars: &[char], out: &mut Vec<PatternMatch>)
                 (leet_subs as f64) * 1.5
             };
 
-            if COMMON_PASSWORDS.contains(&norm.as_str()) {
+            if is_common_password(&norm) {
                 out.push(PatternMatch {
                     start,
                     end,
@@ -624,7 +627,7 @@ fn find_dictionary_and_leet_matches(chars: &[char], out: &mut Vec<PatternMatch>)
             // Check reversed common/dictionary words (e.g. "drowssap")
             if len >= 5 {
                 let rev: String = norm.chars().rev().collect();
-                if COMMON_PASSWORDS.contains(&rev.as_str()) {
+                if is_common_password(&rev) {
                     out.push(PatternMatch {
                         start,
                         end,
@@ -645,8 +648,16 @@ fn find_dictionary_and_leet_matches(chars: &[char], out: &mut Vec<PatternMatch>)
     }
 }
 
+fn is_common_password(word: &str) -> bool {
+    static SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    SET.get_or_init(|| COMMON_PASSWORDS.iter().copied().collect())
+        .contains(word)
+}
+
 fn is_in_wordlist(word: &str) -> bool {
-    WORDLIST.contains(&word)
+    static SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    SET.get_or_init(|| WORDLIST.iter().copied().collect())
+        .contains(word)
 }
 
 const fn unleet_char(ch: char) -> (char, bool) {

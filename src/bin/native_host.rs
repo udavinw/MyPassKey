@@ -41,10 +41,12 @@ fn main() {
             }
         };
 
-        let response = handle_raw_request(&raw_msg);
+        let mut response = handle_raw_request(&raw_msg);
         raw_msg.zeroize();
 
-        if write_response(&mut writer, &response).is_err() {
+        let write_ok = write_response(&mut writer, &response).is_ok();
+        response.zeroize();
+        if !write_ok {
             break;
         }
     }

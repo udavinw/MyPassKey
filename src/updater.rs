@@ -179,17 +179,46 @@ impl std::fmt::Display for UpdateError {
 
 impl std::error::Error for UpdateError {}
 
-/// Returns `true` only for valid `https://` URLs with no control characters.
+/// Returns `true` only for valid `https://` URLs with no control characters or whitespace.
 pub fn is_safe_https_url(url: &str) -> bool {
     let trimmed = url.trim();
     trimmed.starts_with("https://")
         && trimmed.len() > "https://".len()
-        && !trimmed.chars().any(char::is_control)
+        && !trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+/// Returns `true` only for `https://` URLs pointing to the official MyPassKey GitHub repository,
+/// GitHub release asset CDN, or GitHub Pages site.
+pub fn is_trusted_release_url(url: &str) -> bool {
+    if !is_safe_https_url(url) {
+        return false;
+    }
+    let trimmed = url.trim();
+    let rest = &trimmed["https://".len()..];
+    let (authority, path) = match rest.split_once('/') {
+        Some((a, p)) => (a, p),
+        None => (rest, ""),
+    };
+    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
+        return false;
+    }
+    let host = authority.to_ascii_lowercase();
+    let path_lower = path.to_ascii_lowercase();
+    match host.as_str() {
+        "github.com" => {
+            path_lower == "udavinw/mypasskey" || path_lower.starts_with("udavinw/mypasskey/")
+        }
+        "objects.githubusercontent.com" | "release-assets.githubusercontent.com" => {
+            !path_lower.is_empty()
+        }
+        "udavinw.github.io" => path_lower.starts_with("mypasskey/"),
+        _ => false,
+    }
 }
 
 fn sanitize_url(url: Option<&str>, fallback: &str) -> String {
     match url.map(str::trim) {
-        Some(u) if is_safe_https_url(u) => u.to_owned(),
+        Some(u) if is_trusted_release_url(u) => u.to_owned(),
         _ => fallback.to_owned(),
     }
 }
@@ -232,7 +261,7 @@ pub fn evaluate_manifest(
         .portable_url
         .as_deref()
         .map(str::trim)
-        .filter(|u| is_safe_https_url(u))
+        .filter(|u| is_trusted_release_url(u))
         .map(str::to_owned);
 
     let urgency = if is_required {
@@ -409,6 +438,13 @@ fn extract_directive(body: &str, key: &str) -> Option<String> {
     None
 }
 
+/// Parses a JSON [`UpdateManifest`], stripping an optional leading UTF-8 BOM.
+pub fn parse_update_manifest_json(raw_json: &str) -> Result<UpdateManifest, UpdateError> {
+    let cleaned = raw_json.trim_start_matches('\u{feff}');
+    serde_json::from_str::<UpdateManifest>(cleaned)
+        .map_err(|e| UpdateError::InvalidManifest(e.to_string()))
+}
+
 /// Checks for MyPassKey updates over HTTPS (TLS 1.2+), trying the hosted `update.json` manifest
 /// first and falling back cleanly to the GitHub Releases API.
 pub fn check_for_updates(
@@ -419,12 +455,12 @@ pub fn check_for_updates(
 
     for url in [UPDATE_MANIFEST_PRIMARY_URL, UPDATE_MANIFEST_FALLBACK_URL] {
         match fetch_https_json(url) {
-            Ok(body) => match serde_json::from_str::<UpdateManifest>(&body) {
+            Ok(body) => match parse_update_manifest_json(&body) {
                 Ok(manifest) => {
                     return evaluate_manifest(&manifest, current_version, current_build)
                 }
                 Err(e) => {
-                    last_err = Some(UpdateError::InvalidManifest(e.to_string()));
+                    last_err = Some(e);
                 }
             },
             Err(err) => {
@@ -611,9 +647,46 @@ mod tests {
         );
         assert_eq!(parsed.highlights.len(), 2);
 
-        // Non-HTTPS URLs are sanitized to the safe HTTPS fallback
+        // Non-HTTPS and untrusted third-party HTTPS URLs are rejected
         assert!(!is_safe_https_url("http://evil.example/app.exe"));
         assert!(!is_safe_https_url("file:///C:/Windows/cmd.exe"));
         assert!(is_safe_https_url("https://github.com/udavinw/MyPassKey"));
+        assert!(is_trusted_release_url(
+            "https://github.com/udavinw/MyPassKey/releases/download/v1.2.0/MyPassKey-Setup-1.2.0-x64.exe"
+        ));
+        assert!(is_trusted_release_url(
+            "https://objects.githubusercontent.com/github-production-release-asset/asset.exe"
+        ));
+        assert!(!is_trusted_release_url(
+            "https://evil.example/MyPassKey.exe"
+        ));
+        assert!(!is_trusted_release_url(
+            "https://github.com/otheruser/MyPassKey/releases/download/v1.2.0/evil.exe"
+        ));
+        assert!(!is_trusted_release_url(
+            "https://github.com@evil.example/udavinw/MyPassKey/releases"
+        ));
+
+        // Untrusted manifest download_url falls back to official GitHub releases page
+        let mut untrusted = sample_manifest();
+        untrusted.download_url = Some("https://evil.example/dropper.exe".to_owned());
+        untrusted.portable_url = Some("https://evil.example/dropper.zip".to_owned());
+        let outcome = evaluate_manifest(&untrusted, "1.1.0", 2).unwrap();
+        let info = match outcome {
+            UpdateCheckOutcome::UpdateAvailable(i) => i,
+            UpdateCheckOutcome::UpToDate => unreachable!(),
+        };
+        assert_eq!(
+            info.download_url,
+            "https://github.com/udavinw/MyPassKey/releases/tag/v1.2.0"
+        );
+        assert!(info.portable_url.is_none());
+
+        // Leading UTF-8 BOM in update.json is stripped cleanly
+        let bom_json =
+            "\u{feff}{\"schema_version\":1,\"latest_version\":\"1.2.0\",\"latest_build\":3}";
+        let parsed_bom = parse_update_manifest_json(bom_json).unwrap();
+        assert_eq!(parsed_bom.latest_version, "1.2.0");
+        assert_eq!(parsed_bom.latest_build, 3);
     }
 }

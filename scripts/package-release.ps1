@@ -26,9 +26,17 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+function Read-Utf8([string]$Path) {
+    return [System.IO.File]::ReadAllText($Path, $utf8NoBom)
+}
 function Write-Utf8NoBom([string]$Path, [string]$Content) {
     [System.IO.File]::WriteAllText($Path, $Content, $utf8NoBom)
 }
+
+$emDash = [char]0x2014
+$copySign = [char]0x00A9
+$rightArrow = [char]0x2192
+$midDot = [char]0x00B7
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Set-Location $repoRoot
@@ -56,15 +64,15 @@ Copy-Item (Join-Path $repoRoot "browser-extension") $extDest -Recurse -Force
 
 $quickStartPath = Join-Path $portableDir "QUICK_START.txt"
 $quickStartContent = @"
-MyPassKey v$Version (Build $BuildNumber) — Encrypted Password Manager (Windows x64)
+MyPassKey v$Version (Build $BuildNumber) $emDash Encrypted Password Manager (Windows x64)
 =====================================================================
-Copyright © 2026 Developed by Udavin Wijesundara
+Copyright $copySign 2026 Developed by Udavin Wijesundara
 Website: https://udavinwijesundara.com
 
 GETTING STARTED
 ---------------
 1. Run MyPassKey-Setup-$Version-x64.exe (or extract the portable ZIP anywhere).
-2. Launch MyPassKey.exe — zero runtime dependencies required.
+2. Launch MyPassKey.exe $emDash zero runtime dependencies required.
 3. On first launch:
    - Optionally choose a custom encrypted vault (.mpk) location or open an existing vault.
    - Enter and confirm a strong Master Password, then click "Create Vault".
@@ -86,14 +94,14 @@ BROWSER EXTENSION SETUP
 -----------------------
 - Keep mypasskey-native-host.exe next to MyPassKey.exe.
 - Load the bundled browser-extension\ folder in Chrome, Edge, or Firefox (see browser-extension\README.md).
-- Open MyPassKey → Settings → Browser extension and click "Register for Chrome, Edge & Firefox".
+- Open MyPassKey $rightArrow Settings $rightArrow Browser extension and click "Register for Chrome, Edge & Firefox".
 
 SECURITY SUMMARY
 ----------------
 - Key Derivation : App-bound Argon2id (RFC 9106, 64 MiB, 3 iterations, 1 lane)
 - Encryption     : AES-256-GCM AEAD with authenticated headers & fresh nonces
 - Privacy        : Local-first encrypted storage, zero telemetry, automatic RAM & clipboard hygiene
-- Updates        : Automatic HTTPS update checker with mandatory security build gate (Settings → Updates)
+- Updates        : Automatic HTTPS update checker with mandatory security build gate (Settings $rightArrow Updates)
 "@
 Write-Utf8NoBom $quickStartPath $quickStartContent
 
@@ -156,12 +164,15 @@ try {
     $range = if ($PreviousTag) { "$PreviousTag..HEAD" } else { "-n 8" }
     $logArgs = if ($PreviousTag) { @("log", $range, "--pretty=format:%s") } else { @("log", "-n", "8", "--pretty=format:%s") }
     $rawLogs = & git @logArgs 2>$null
-    foreach ($line in $rawLogs) {
-        $t = $line.Trim()
-        if ($t -and -not $t.StartsWith("chore(release):")) {
-            $commitHighlights += $t
+    if ($LASTEXITCODE -eq 0) {
+        foreach ($line in $rawLogs) {
+            $t = $line.Trim()
+            if ($t -and -not $t.StartsWith("chore(release):")) {
+                $commitHighlights += $t
+            }
         }
     }
+    $global:LASTEXITCODE = 0
 } catch {
     $commitHighlights = @()
 }
@@ -171,7 +182,7 @@ $updateJsonPath = Join-Path $repoRoot "docs\update.json"
 $existingUpdate = $null
 if (Test-Path $updateJsonPath) {
     try {
-        $existingUpdate = Get-Content $updateJsonPath -Raw | ConvertFrom-Json
+        $existingUpdate = (Read-Utf8 $updateJsonPath) | ConvertFrom-Json
     } catch {
         $existingUpdate = $null
     }
@@ -244,7 +255,7 @@ $hostHash  $portableName/mypasskey-native-host.exe
 "@
 
 if (Test-Path $notesPath) {
-    $notesText = Get-Content $notesPath -Raw
+    $notesText = Read-Utf8 $notesPath
     $notesText = [regex]::Replace($notesText, '```text[\s\S]*?```', $checksumBlock, 1)
     $notesText = [regex]::Replace($notesText, 'MyPassKey-Setup-' + [regex]::Escape($Version) + '-x64\.exe`\s*\(`[^`]+`\)', "MyPassKey-Setup-$Version-x64.exe`` (``$setupMb MB``)")
     $notesText = [regex]::Replace($notesText, [regex]::Escape($portableName) + '\.zip`\s*\(`[^`]+`\)', "$portableName.zip`` (``$zipMb MB``)")
@@ -257,7 +268,7 @@ if (Test-Path $notesPath) {
 <!-- min-required-build: $minReqBuild -->
 <!-- required-reason: $effectiveReason -->
 
-# MyPassKey v$Version (Build $BuildNumber) — Windows x64 Release
+# MyPassKey v$Version (Build $BuildNumber) $emDash Windows x64 Release
 
 ## Downloads
 - **Windows Setup Installer (Recommended)**: ``MyPassKey-Setup-$Version-x64.exe`` (``$setupMb MB``)
@@ -275,7 +286,7 @@ Get-FileHash .\MyPassKey-Setup-$Version-x64.exe -Algorithm SHA256
 ``````
 
 ---
-Copyright © 2026 Developed by **Udavin Wijesundara** — [udavinwijesundara.com](https://udavinwijesundara.com)
+Copyright $copySign 2026 Developed by **Udavin Wijesundara** $emDash [udavinwijesundara.com](https://udavinwijesundara.com)
 "@
     Write-Utf8NoBom $notesPath ($newNotes + "`n")
 }
@@ -283,13 +294,14 @@ Copyright © 2026 Developed by **Udavin Wijesundara** — [udavinwijesundara.com
 # Sync docs/index.html links, version labels, sizes, and SHA-256 hashes
 $indexPath = Join-Path $repoRoot "docs\index.html"
 if (Test-Path $indexPath) {
-    $html = Get-Content $indexPath -Raw
+    $html = Read-Utf8 $indexPath
     $shortVer = ($Version -split '\.')[0..1] -join '.'
 
     $html = [regex]::Replace($html, 'MyPassKey v\d+\.\d+\.\d+', "MyPassKey v$Version")
     $html = [regex]::Replace($html, '<span class="version-pill">v\d+\.\d+\.\d+</span>', "<span class=`"version-pill`">v$Version</span>")
     $html = [regex]::Replace($html, 'Download v\d+\.\d+', "Download v$shortVer")
-    $html = [regex]::Replace($html, 'Release v\d+\.\d+\.\d+ · Build \d+', "Release v$Version · Build $BuildNumber")
+    $html = [regex]::Replace($html, 'Public Release v\d+\.\d+\.\d+', "Public Release v$Version")
+    $html = [regex]::Replace($html, "Release v\d+\.\d+\.\d+ (&middot;|$midDot) Build \d+", "Release v$Version &middot; Build $BuildNumber")
     $html = [regex]::Replace($html, 'Release v\d+\.\d+\.\d+</a>', "Release v$Version</a>")
     $html = [regex]::Replace($html, 'releases/tag/v\d+\.\d+\.\d+', "releases/tag/v$Version")
     $html = [regex]::Replace($html, 'releases/download/v\d+\.\d+\.\d+/MyPassKey-Setup-\d+\.\d+\.\d+-x64\.exe', "releases/download/v$Version/MyPassKey-Setup-$Version-x64.exe")
@@ -309,3 +321,4 @@ if (Test-Path $indexPath) {
 Write-Host "Packaged MyPassKey v$Version (Build $BuildNumber) successfully."
 Write-Host "  Installer : $setupPath ($setupMb MB)  SHA-256=$setupHash"
 Write-Host "  Portable  : $zipPath ($zipMb MB)  SHA-256=$zipHash"
+$global:LASTEXITCODE = 0

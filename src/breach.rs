@@ -10,6 +10,8 @@ use std::process::Command;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
+use zeroize::Zeroize;
+
 /// Windows process creation flag to prevent flashing a console window.
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -43,6 +45,13 @@ pub struct PasswordHashQuery {
     pub suffix: String,
 }
 
+impl Drop for PasswordHashQuery {
+    fn drop(&mut self) {
+        self.prefix.zeroize();
+        self.suffix.zeroize();
+    }
+}
+
 impl PasswordHashQuery {
     pub fn from_password(entry_id: String, password: &str) -> Self {
         let (prefix, suffix) = split_hibp_hash(password);
@@ -56,18 +65,22 @@ impl PasswordHashQuery {
 
 /// Computes the uppercase 40-character hex FIPS 180-4 SHA-1 digest of `input`.
 pub fn sha1_hex_upper(input: &str) -> String {
-    let bytes = sha1_digest(input.as_bytes());
+    let mut bytes = sha1_digest(input.as_bytes());
     let mut out = String::with_capacity(40);
     for b in bytes {
-        out.push_str(&format!("{b:02X}"));
+        use std::fmt::Write as _;
+        let _ = write!(out, "{b:02X}");
     }
+    bytes.zeroize();
     out
 }
 
 /// Splits a password's SHA-1 hash into `(prefix_5, suffix_35)` uppercase hex strings.
 pub fn split_hibp_hash(password: &str) -> (String, String) {
-    let full = sha1_hex_upper(password);
-    (full[0..5].to_owned(), full[5..40].to_owned())
+    let mut full = sha1_hex_upper(password);
+    let parts = (full[0..5].to_owned(), full[5..40].to_owned());
+    full.zeroize();
+    parts
 }
 
 /// Parses an HIBP `/range/{prefix}` response body (`SUFFIX:COUNT` per line) and returns the
@@ -225,6 +238,9 @@ fn sha1_digest(data: &[u8]) -> [u8; 20] {
     for (i, word) in h.iter().enumerate() {
         out[i * 4..(i + 1) * 4].copy_from_slice(&word.to_be_bytes());
     }
+    padded.zeroize();
+    w.zeroize();
+    h.zeroize();
     out
 }
 

@@ -9,7 +9,9 @@ mod sidebar;
 mod top_nav;
 mod widgets;
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -42,6 +44,7 @@ use mypasskey::updater::{
     UpdateError, UpdateInfo, UpdateUrgency,
 };
 use mypasskey::APP_BUILD_NUMBER;
+use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::browser_bridge::{
@@ -50,8 +53,8 @@ use crate::browser_bridge::{
 };
 use crate::icons::{load_logo_texture, paint_icon, Icon};
 use crate::os_security::{
-    extract_window_handle, is_window_minimized, set_screen_capture_protection,
-    CaptureProtectionStatus, OsSessionMonitor,
+    copy_secret_excluding_history, extract_window_handle, is_window_minimized,
+    set_screen_capture_protection, CaptureProtectionStatus, OsSessionMonitor,
 };
 use crate::system_tray::{
     active_monitor_overlay_origin, force_foreground_window, restore_foreground_window,
@@ -136,6 +139,32 @@ pub(super) struct VaultHealth {
 }
 
 impl VaultHealth {
+    /// Lightweight fingerprint of vault entries, breach counts, and current UTC day so
+    /// `VaultHealth::compute` only runs when vault data or breach results actually change.
+    fn fingerprint(data: &VaultData, breach_counts: &HashMap<String, u64>) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        let utc_day = chrono::Utc::now().timestamp().div_euclid(86_400);
+        utc_day.hash(&mut hasher);
+        data.entries.len().hash(&mut hasher);
+        breach_counts.len().hash(&mut hasher);
+        for e in &data.entries {
+            e.id.hash(&mut hasher);
+            e.item_kind.label().hash(&mut hasher);
+            e.updated_at.hash(&mut hasher);
+            e.deleted_at.hash(&mut hasher);
+            e.password_updated_at.hash(&mut hasher);
+            e.url.hash(&mut hasher);
+            e.username.hash(&mut hasher);
+            e.password.len().hash(&mut hasher);
+            breach_counts
+                .get(&e.id)
+                .copied()
+                .unwrap_or(0)
+                .hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
     fn compute(data: &VaultData, breach_counts: &HashMap<String, u64>) -> Self {
         let mut weak_ids = HashSet::new();
         let mut stale_ids = HashSet::new();
@@ -561,6 +590,7 @@ pub struct PasswordManagerApp {
     pub(super) logo_tex: Option<egui::TextureHandle>,
     pub(super) installed_browsers: Vec<BrowserChoice>,
     pub(super) custom_browser_input: String,
+    trusted_custom_browser_path: Option<String>,
 
     pub(super) splash: Option<SplashState>,
 
@@ -588,6 +618,7 @@ pub struct PasswordManagerApp {
     pub(super) search_bar_rect: Option<egui::Rect>,
     pub(super) drawer_open: bool,
     pub(super) health: VaultHealth,
+    health_fingerprint: Option<u64>,
     pub(super) sort_col: SortColumn,
     pub(super) sort_asc: bool,
     pub(super) selected_entry_id: Option<String>,
@@ -621,6 +652,7 @@ pub struct PasswordManagerApp {
 
     pub(super) last_activity: Instant,
     copied_secret_to_clipboard: bool,
+    last_copied_secret: Option<Zeroizing<String>>,
     clipboard_auto_clear: Option<(Zeroizing<String>, Instant)>,
     recent_copy_key: Option<(String, Instant)>,
     toast: Option<Toast>,
@@ -695,6 +727,7 @@ impl PasswordManagerApp {
         let browser_reg_status = query_registration_status();
         let auto_check_updates = app_cfg.auto_check_updates;
         let skipped_update_version = app_cfg.skipped_update_version.clone();
+        let trusted_custom_browser_path = app_cfg.trusted_custom_browser_path.clone();
         let mut required_update_floor = app_cfg.required_update_floor.clone();
         let required_update_block = required_update_floor.as_ref().and_then(|floor| {
             evaluate_persisted_floor(floor, env!("CARGO_PKG_VERSION"), APP_BUILD_NUMBER)
@@ -702,6 +735,9 @@ impl PasswordManagerApp {
         if required_update_floor.is_some() && required_update_block.is_none() {
             // The user has upgraded past the previously persisted minimum required build.
             required_update_floor = None;
+            let mut cleaned_cfg = app_cfg.clone();
+            cleaned_cfg.required_update_floor = None;
+            save_app_config(&cleaned_cfg);
         }
         let palette = apply_theme(&cc.egui_ctx, theme_mode);
         let logo_tex = load_logo_texture(&cc.egui_ctx);
@@ -753,7 +789,8 @@ impl PasswordManagerApp {
             palette,
             logo_tex,
             installed_browsers,
-            custom_browser_input: String::new(),
+            custom_browser_input: trusted_custom_browser_path.clone().unwrap_or_default(),
+            trusted_custom_browser_path,
             splash: Some(SplashState {
                 started_at: Instant::now(),
                 checked_vault: false,
@@ -781,6 +818,7 @@ impl PasswordManagerApp {
             search_bar_rect: None,
             drawer_open: false,
             health: VaultHealth::default(),
+            health_fingerprint: None,
             sort_col: SortColumn::Title,
             sort_asc: true,
             selected_entry_id: None,
@@ -811,6 +849,7 @@ impl PasswordManagerApp {
             change_pw_form: ChangePasswordForm::default(),
             last_activity: Instant::now(),
             copied_secret_to_clipboard: false,
+            last_copied_secret: None,
             clipboard_auto_clear: None,
             recent_copy_key: None,
             toast: None,
@@ -879,6 +918,7 @@ impl PasswordManagerApp {
             auto_check_updates: self.auto_check_updates,
             skipped_update_version: self.skipped_update_version.clone(),
             required_update_floor: self.required_update_floor.clone(),
+            trusted_custom_browser_path: self.trusted_custom_browser_path.clone(),
         };
         save_app_config(&cfg);
     }
@@ -1141,10 +1181,24 @@ impl PasswordManagerApp {
             self.show_toast(format!("{label} is empty"), ToastKind::Info);
             return;
         }
-        match Clipboard::new().and_then(|mut cb| cb.set_text(text.to_owned())) {
+        let write_result: Result<(), String> = if is_secret {
+            match copy_secret_excluding_history(text) {
+                Ok(true) => Ok(()),
+                Ok(false) => Clipboard::new()
+                    .and_then(|mut cb| cb.set_text(text.to_owned()))
+                    .map_err(|e| e.to_string()),
+                Err(err) => Err(err),
+            }
+        } else {
+            Clipboard::new()
+                .and_then(|mut cb| cb.set_text(text.to_owned()))
+                .map_err(|e| e.to_string())
+        };
+        match write_result {
             Ok(()) => {
                 if is_secret {
                     self.copied_secret_to_clipboard = true;
+                    self.last_copied_secret = Some(Zeroizing::new(text.to_owned()));
                     let clear_secs = self
                         .session
                         .as_ref()
@@ -1176,10 +1230,14 @@ impl PasswordManagerApp {
         };
         if Instant::now() >= *clear_at {
             if let Ok(mut cb) = Clipboard::new() {
-                if let Ok(current) = cb.get_text() {
-                    if current == **expected_secret {
+                if let Ok(mut current) = cb.get_text() {
+                    let matches = current.len() == expected_secret.len()
+                        && bool::from(current.as_bytes().ct_eq(expected_secret.as_bytes()));
+                    current.zeroize();
+                    if matches {
                         let _ = cb.set_text(String::new());
                         self.copied_secret_to_clipboard = false;
+                        self.last_copied_secret = None;
                         self.show_toast("Clipboard auto-cleared", ToastKind::Info);
                     }
                 }
@@ -1188,6 +1246,24 @@ impl PasswordManagerApp {
         } else {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
+    }
+
+    fn clear_clipboard_if_matches_secret(&mut self) {
+        let Some(expected_secret) = self.last_copied_secret.take() else {
+            return;
+        };
+        if let Ok(mut cb) = Clipboard::new() {
+            if let Ok(mut current) = cb.get_text() {
+                let matches = current.len() == expected_secret.len()
+                    && bool::from(current.as_bytes().ct_eq(expected_secret.as_bytes()));
+                current.zeroize();
+                if matches {
+                    let _ = cb.set_text(String::new());
+                }
+            }
+        }
+        self.copied_secret_to_clipboard = false;
+        self.clipboard_auto_clear = None;
     }
 
     /// Seconds until a copied secret is wiped from the clipboard, if a wipe is pending.
@@ -1219,15 +1295,29 @@ impl PasswordManagerApp {
     }
 
     pub(super) fn preferred_browser(&self) -> BrowserChoice {
-        self.session
+        match self
+            .session
             .as_ref()
             .map(|s| s.data.settings.preferred_browser.clone())
             .unwrap_or_default()
+        {
+            // Never auto-trust a Custom executable path loaded from an untrusted `.mpk` vault;
+            // only execute it if it matches the locally trusted path stored in `AppConfig`.
+            BrowserChoice::Custom(ref p)
+                if self.trusted_custom_browser_path.as_deref() != Some(p.as_str()) =>
+            {
+                BrowserChoice::SystemDefault
+            }
+            other => other,
+        }
     }
 
     pub(super) fn set_preferred_browser(&mut self, choice: BrowserChoice) {
         if let BrowserChoice::Custom(ref p) = choice {
-            self.custom_browser_input.clone_from(p);
+            let trimmed = p.trim().to_owned();
+            self.custom_browser_input.clone_from(&trimmed);
+            self.trusted_custom_browser_path = Some(trimmed);
+            self.persist_app_config();
         }
         if let Some(session) = &mut self.session {
             if session.data.settings.preferred_browser != choice {
@@ -1244,6 +1334,7 @@ impl PasswordManagerApp {
         if let Ok(mut cb) = Clipboard::new() {
             let _ = cb.set_text(String::new());
             self.copied_secret_to_clipboard = false;
+            self.last_copied_secret = None;
             self.clipboard_auto_clear = None;
             if notify {
                 self.show_toast("Clipboard cleared", ToastKind::Info);
@@ -1934,6 +2025,43 @@ impl PasswordManagerApp {
                 let password = generate_password(&self.generator_opts);
                 ExtensionResponse::ok(ResponsePayload::GeneratedPassword { password })
             }
+            ExtensionRequest::CopyCredentialPassword { id, url } => {
+                let Some(session) = &self.session else {
+                    return ExtensionResponse::err(
+                        "vault_locked",
+                        "MyPassKey vault is locked. Unlock MyPassKey to copy passwords.",
+                    );
+                };
+                let clear_seconds = session.data.settings.clipboard_clear_seconds;
+                match resolve_credential_for_url(&session.data, id, url) {
+                    Some(mut credential) => {
+                        self.last_activity = Instant::now();
+                        self.copy_to_clipboard(&credential.password, "Password", true, None);
+                        credential.zeroize();
+                        ExtensionResponse::ok(ResponsePayload::Copied { clear_seconds })
+                    }
+                    None => ExtensionResponse::err(
+                        "not_found",
+                        "No matching login found for this website.",
+                    ),
+                }
+            }
+            ExtensionRequest::CopySecret { secret, label } => {
+                if secret.is_empty() {
+                    return ExtensionResponse::err("invalid_input", "Secret is empty.");
+                }
+                let clear_seconds = self
+                    .session
+                    .as_ref()
+                    .map_or(30, |s| s.data.settings.clipboard_clear_seconds);
+                let safe_label = if label.trim().is_empty() {
+                    "Password"
+                } else {
+                    label.trim()
+                };
+                self.copy_to_clipboard(secret, safe_label, true, None);
+                ExtensionResponse::ok(ResponsePayload::Copied { clear_seconds })
+            }
             ExtensionRequest::GetMatches { url } => {
                 let Some(session) = &self.session else {
                     return ExtensionResponse::err(
@@ -2352,6 +2480,7 @@ impl PasswordManagerApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.dismiss_quick_search(ctx);
             } else if self.close_to_tray
+                && self.required_update_block.is_none()
                 && SystemTrayHost::is_supported_platform()
                 && !self.has_blocking_crypto_task()
             {
@@ -2419,7 +2548,8 @@ impl PasswordManagerApp {
             || self.pending_import.is_some()
             || self.pending_breach.is_some()
             || self.pending_hello_unlock.is_some()
-            || self.pending_hello_enroll.is_some();
+            || self.pending_hello_enroll.is_some()
+            || self.pending_update_check.is_some();
 
         self.system_tray.update_state(TrayRuntimeState {
             is_unlocked: self.session.is_some(),
@@ -2554,6 +2684,7 @@ impl PasswordManagerApp {
         self.change_pw_form.clear_secure();
         self.master_input.zeroize();
         self.confirm_input.zeroize();
+        self.generated_preview.zeroize();
         self.search_query.clear();
         self.search_dropdown_open = false;
         self.search_highlight_idx = 0;
@@ -2586,12 +2717,13 @@ impl PasswordManagerApp {
         self.breach_checked_once = false;
 
         self.session = None;
+        self.health = VaultHealth::default();
+        self.health_fingerprint = None;
         self.vault_exists = self.vault_path.exists();
         self.hello_enrolled = has_hello_credential(&self.vault_path);
 
-        if self.copied_secret_to_clipboard {
-            self.clear_clipboard(false);
-        }
+        self.clear_clipboard_if_matches_secret();
+        self.copied_secret_to_clipboard = false;
         self.clipboard_auto_clear = None;
 
         if let Some(msg) = reason {
@@ -2731,7 +2863,9 @@ impl PasswordManagerApp {
             .update_hotkey(self.quick_search_hotkey_enabled, self.quick_search_hotkey);
         self.applied_capture_protection = None;
         if let BrowserChoice::Custom(ref p) = session.data.settings.preferred_browser {
-            self.custom_browser_input.clone_from(p);
+            if self.trusted_custom_browser_path.as_deref() == Some(p.as_str()) {
+                self.custom_browser_input.clone_from(p);
+            }
         }
         self.session = Some(session);
         self.vault_exists = true;
@@ -2828,8 +2962,13 @@ impl PasswordManagerApp {
                             self.required_update_floor = Some(info.to_required_floor());
                             self.persist_app_config();
                             self.available_update_modal = None;
-                            if self.session.is_some() && !self.has_blocking_crypto_task() {
-                                self.lock_vault(None);
+                            if self.session.is_some() {
+                                if self.has_blocking_crypto_task() {
+                                    self.deferred_os_lock =
+                                        Some("Auto-locked for required security update");
+                                } else {
+                                    self.lock_vault(None);
+                                }
                             }
                             if self.quick_search_active {
                                 self.expand_quick_search_to_main(ctx, None);
@@ -3479,7 +3618,11 @@ impl PasswordManagerApp {
             self.drawer_open = false;
         }
         if let Some(session) = &self.session {
-            self.health = VaultHealth::compute(&session.data, &self.breach_counts);
+            let fp = VaultHealth::fingerprint(&session.data, &self.breach_counts);
+            if self.health_fingerprint != Some(fp) {
+                self.health = VaultHealth::compute(&session.data, &self.breach_counts);
+                self.health_fingerprint = Some(fp);
+            }
         }
 
         let filtered = self.filtered_entries();
@@ -3654,14 +3797,9 @@ impl Drop for PasswordManagerApp {
         self.change_pw_form.clear_secure();
         self.master_input.zeroize();
         self.confirm_input.zeroize();
+        self.generated_preview.zeroize();
         self.session = None;
-        if let Some((expected_secret, _)) = self.clipboard_auto_clear.take() {
-            if let Ok(mut cb) = Clipboard::new() {
-                if cb.get_text().ok().as_deref() == Some(expected_secret.as_str()) {
-                    let _ = cb.set_text(String::new());
-                }
-            }
-        }
+        self.clear_clipboard_if_matches_secret();
     }
 }
 

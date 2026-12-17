@@ -172,6 +172,11 @@ pub enum ExtensionRequest {
     },
     /// Generates a strong password using MyPassKey's CSPRNG generator.
     GeneratePassword,
+    /// Copies a matched login's password directly onto the OS clipboard inside the desktop app
+    /// (excluding Windows Clipboard History and arming auto-clear) without exposing it to JS.
+    CopyCredentialPassword { id: String, url: String },
+    /// Copies a freshly generated secret via the desktop app's history-excluded auto-clear clipboard.
+    CopySecret { secret: String, label: String },
 }
 
 impl Zeroize for ExtensionRequest {
@@ -179,9 +184,13 @@ impl Zeroize for ExtensionRequest {
         match self {
             Self::Ping | Self::GeneratePassword => {}
             Self::GetMatches { url } => url.zeroize(),
-            Self::GetCredential { id, url } => {
+            Self::GetCredential { id, url } | Self::CopyCredentialPassword { id, url } => {
                 id.zeroize();
                 url.zeroize();
+            }
+            Self::CopySecret { secret, label } => {
+                secret.zeroize();
+                label.zeroize();
             }
             Self::CheckSaved {
                 url,
@@ -299,6 +308,23 @@ pub enum ResponsePayload {
     GeneratedPassword {
         password: String,
     },
+    Copied {
+        clear_seconds: u32,
+    },
+}
+
+impl Zeroize for ResponsePayload {
+    fn zeroize(&mut self) {
+        match self {
+            Self::Credential { credential } => credential.zeroize(),
+            Self::GeneratedPassword { password } => password.zeroize(),
+            Self::Pong { .. }
+            | Self::Matches { .. }
+            | Self::CheckSavedResult { .. }
+            | Self::SaveResult { .. }
+            | Self::Copied { .. } => {}
+        }
+    }
 }
 
 /// Top-level JSON response envelope sent over Native Messaging.
@@ -311,6 +337,14 @@ pub struct ExtensionResponse {
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<ResponsePayload>,
+}
+
+impl Zeroize for ExtensionResponse {
+    fn zeroize(&mut self) {
+        if let Some(payload) = &mut self.data {
+            payload.zeroize();
+        }
+    }
 }
 
 impl ExtensionResponse {

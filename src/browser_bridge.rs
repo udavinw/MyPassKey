@@ -6,7 +6,7 @@
 use std::fs;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -17,7 +17,7 @@ use mypasskey::native_messaging::{
     read_native_message, tokens_equal_ct, write_native_message, BridgeEndpoint, BridgeWireRequest,
     ExtensionRequest, ExtensionResponse, NATIVE_HOST_EXE_NAME, PROTOCOL_VERSION,
 };
-use mypasskey::storage::app_data_dir;
+use mypasskey::storage::{app_data_dir, write_private_file_atomic};
 use rand::rngs::OsRng;
 use rand::RngCore;
 use zeroize::{Zeroize, Zeroizing};
@@ -27,6 +27,7 @@ use crate::system_tray::wake_hidden_window;
 const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(80);
 const CLIENT_IO_TIMEOUT: Duration = Duration::from_secs(4);
 const UI_REPLY_TIMEOUT: Duration = Duration::from_secs(4);
+const MAX_CONCURRENT_CLIENTS: usize = 4;
 
 /// Request forwarded from `mypasskey-native-host` to the UI thread along with its reply channel.
 pub struct IncomingBridgeRequest {
@@ -70,20 +71,21 @@ impl BrowserBridgeServer {
             .set_nonblocking(true)
             .map_err(|e| format!("Could not configure local bridge listener: {e}"))?;
 
-        let token = generate_session_token();
-        let endpoint = BridgeEndpoint {
+        let token = Arc::new(generate_session_token());
+        let mut endpoint = BridgeEndpoint {
             version: PROTOCOL_VERSION,
             port,
-            token: (*token).clone(),
+            token: (**token).clone(),
             pid: std::process::id(),
         };
-        if let Some(parent) = endpoint_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let json = serde_json::to_string_pretty(&endpoint)
-            .map_err(|e| format!("Failed to serialize bridge descriptor: {e}"))?;
-        fs::write(&endpoint_path, json)
+        let mut json = Zeroizing::new(
+            serde_json::to_vec_pretty(&endpoint)
+                .map_err(|e| format!("Failed to serialize bridge descriptor: {e}"))?,
+        );
+        endpoint.zeroize();
+        write_private_file_atomic(&endpoint_path, &json)
             .map_err(|e| format!("Could not write bridge descriptor: {e}"))?;
+        json.zeroize();
 
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -153,21 +155,64 @@ fn generate_session_token() -> Zeroizing<String> {
     Zeroizing::new(hex)
 }
 
+struct ActiveClientGuard(Arc<AtomicUsize>);
+
+impl Drop for ActiveClientGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 fn run_bridge_loop(
     listener: &TcpListener,
-    session_token: &str,
+    session_token: &Arc<Zeroizing<String>>,
     tx: &Sender<IncomingBridgeRequest>,
     egui_ctx: &egui::Context,
-    main_hwnd: &AtomicIsize,
+    main_hwnd: &Arc<AtomicIsize>,
     stop: &AtomicBool,
 ) {
+    let active_clients = Arc::new(AtomicUsize::new(0));
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
-            Ok((stream, peer)) => {
+            Ok((mut stream, peer)) => {
                 if !peer.ip().is_loopback() {
                     continue;
                 }
-                handle_client_stream(stream, session_token, tx, egui_ctx, main_hwnd);
+                let prev = active_clients.fetch_add(1, Ordering::AcqRel);
+                if prev >= MAX_CONCURRENT_CLIENTS {
+                    active_clients.fetch_sub(1, Ordering::AcqRel);
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
+                    let busy = ExtensionResponse::err(
+                        "busy",
+                        "Too many simultaneous browser extension requests.",
+                    );
+                    if let Ok(encoded) = serde_json::to_vec(&busy) {
+                        let _ = write_native_message(&mut stream, &encoded);
+                    }
+                    continue;
+                }
+
+                let guard = ActiveClientGuard(Arc::clone(&active_clients));
+                let token_clone = Arc::clone(session_token);
+                let tx_clone = tx.clone();
+                let ctx_clone = egui_ctx.clone();
+                let hwnd_clone = Arc::clone(main_hwnd);
+                let spawn_res = thread::Builder::new()
+                    .name("mypasskey-bridge-client".to_owned())
+                    .spawn(move || {
+                        let _guard = guard;
+                        handle_client_stream(
+                            stream,
+                            token_clone.as_str(),
+                            &tx_clone,
+                            &ctx_clone,
+                            &hwnd_clone,
+                        );
+                    });
+                if spawn_res.is_err() {
+                    // Thread spawn failed; ActiveClientGuard already moved or dropped.
+                }
             }
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(ACCEPT_POLL_INTERVAL);
@@ -194,7 +239,7 @@ fn handle_client_stream(
         return;
     };
 
-    let response = match serde_json::from_slice::<BridgeWireRequest>(&raw) {
+    let mut response = match serde_json::from_slice::<BridgeWireRequest>(&raw) {
         Ok(mut wire) => {
             let authed = tokens_equal_ct(expected_token, &wire.token);
             wire.token.zeroize();
@@ -237,6 +282,7 @@ fn handle_client_stream(
         let _ = write_native_message(&mut stream, &encoded);
         encoded.zeroize();
     }
+    response.zeroize();
 }
 
 /// Live registration status for the Chrome, Edge, and Firefox Native Messaging manifests.

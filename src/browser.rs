@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BrowserError {
     EmptyUrl,
+    UnsupportedScheme(String),
+    InvalidUrl(String),
     EmptyCustomPath,
     NotInstalled(String),
     LaunchFailed(String),
@@ -17,6 +19,11 @@ impl std::fmt::Display for BrowserError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::EmptyUrl => write!(f, "URL is empty."),
+            Self::UnsupportedScheme(scheme) => write!(
+                f,
+                "Blocked unsupported URL scheme '{scheme}'. Only http:// and https:// URLs can be opened."
+            ),
+            Self::InvalidUrl(msg) => write!(f, "Invalid URL: {msg}"),
             Self::EmptyCustomPath => write!(f, "Custom browser executable path is empty."),
             Self::NotInstalled(name) => write!(
                 f,
@@ -101,18 +108,70 @@ pub fn detect_installed_browsers() -> Vec<BrowserChoice> {
     list
 }
 
-/// Normalizes a URL string (prepending `https://` if missing) and opens it in `choice`.
-pub fn open_url_in_browser(raw_url: &str, choice: &BrowserChoice) -> Result<(), BrowserError> {
+/// Validates and normalizes a URL string, allowing strictly `http://` and `https://` URLs.
+///
+/// Rejects arbitrary OS URI handlers (`file://`, `ms-msdt://`, `javascript:`, `data:`, etc.),
+/// control characters, and flag-like strings so opening a saved URL can never invoke shell
+/// commands or inject browser CLI arguments.
+pub fn sanitize_openable_url(raw_url: &str) -> Result<String, BrowserError> {
     let trimmed = raw_url.trim();
     if trimmed.is_empty() {
         return Err(BrowserError::EmptyUrl);
     }
+    if trimmed.chars().any(char::is_control) {
+        return Err(BrowserError::InvalidUrl(
+            "URL contains control characters.".to_owned(),
+        ));
+    }
 
-    let url = if trimmed.contains("://") {
+    let normalized = if let Some(idx) = trimmed.find("://") {
+        let scheme = trimmed[..idx].to_ascii_lowercase();
+        if scheme != "http" && scheme != "https" {
+            return Err(BrowserError::UnsupportedScheme(scheme));
+        }
+        let rest = &trimmed[idx + 3..];
+        let host_part = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if host_part.is_empty() || host_part.starts_with('-') {
+            return Err(BrowserError::InvalidUrl(
+                "Missing or invalid host.".to_owned(),
+            ));
+        }
         trimmed.to_owned()
     } else {
+        if trimmed.starts_with('-') || trimmed.starts_with('/') || trimmed.starts_with('\\') {
+            return Err(BrowserError::InvalidUrl(
+                "Relative paths and CLI flags cannot be opened as web URLs.".to_owned(),
+            ));
+        }
+        // Reject scheme-without-slashes forms such as `javascript:alert(1)`, `mailto:a@b`,
+        // `data:text/html,...`, or `file:C:\...` while still allowing `localhost:8080/login`.
+        let authority = trimmed.split(['/', '?', '#']).next().unwrap_or("");
+        if !authority.starts_with('[') {
+            if let Some((before_colon, after_colon)) = authority.split_once(':') {
+                let is_numeric_port =
+                    !after_colon.is_empty() && after_colon.bytes().all(|b| b.is_ascii_digit());
+                if !is_numeric_port {
+                    let scheme = before_colon.to_ascii_lowercase();
+                    return Err(BrowserError::UnsupportedScheme(if scheme.is_empty() {
+                        ":".to_owned()
+                    } else {
+                        scheme
+                    }));
+                }
+            }
+        }
+        if authority.is_empty() {
+            return Err(BrowserError::InvalidUrl("Missing host.".to_owned()));
+        }
         format!("https://{trimmed}")
     };
+
+    Ok(normalized)
+}
+
+/// Normalizes a URL string (allowing strictly `http://` / `https://`) and opens it in `choice`.
+pub fn open_url_in_browser(raw_url: &str, choice: &BrowserChoice) -> Result<(), BrowserError> {
+    let url = sanitize_openable_url(raw_url)?;
 
     match choice {
         BrowserChoice::SystemDefault => open::that(&url)
@@ -121,6 +180,11 @@ pub fn open_url_in_browser(raw_url: &str, choice: &BrowserChoice) -> Result<(), 
             let exe = custom_path.trim().trim_matches('"');
             if exe.is_empty() {
                 return Err(BrowserError::EmptyCustomPath);
+            }
+            if !Path::new(exe).is_file() {
+                return Err(BrowserError::NotInstalled(format!(
+                    "Custom browser ({exe})"
+                )));
             }
             Command::new(exe)
                 .arg(&url)
@@ -205,5 +269,75 @@ pub fn find_browser_executable(choice: &BrowserChoice) -> Option<PathBuf> {
             BrowserChoice::SystemDefault => return None,
         };
         Some(PathBuf::from(bin))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_openable_url_allows_http_https_and_bare_hosts() {
+        assert_eq!(
+            sanitize_openable_url("https://github.com/login").unwrap(),
+            "https://github.com/login"
+        );
+        assert_eq!(
+            sanitize_openable_url("HTTP://example.com:8080/auth").unwrap(),
+            "HTTP://example.com:8080/auth"
+        );
+        assert_eq!(
+            sanitize_openable_url("example.com/signin").unwrap(),
+            "https://example.com/signin"
+        );
+        assert_eq!(
+            sanitize_openable_url("localhost:3000/login").unwrap(),
+            "https://localhost:3000/login"
+        );
+        assert_eq!(
+            sanitize_openable_url("[::1]:8080/app").unwrap(),
+            "https://[::1]:8080/app"
+        );
+    }
+
+    #[test]
+    fn sanitize_openable_url_blocks_arbitrary_schemes_and_flags() {
+        assert!(matches!(
+            sanitize_openable_url("file:///C:/Windows/System32/calc.exe"),
+            Err(BrowserError::UnsupportedScheme(_))
+        ));
+        assert!(matches!(
+            sanitize_openable_url("ms-msdt://id/PCWDiagnostic"),
+            Err(BrowserError::UnsupportedScheme(_))
+        ));
+        assert!(matches!(
+            sanitize_openable_url("search-ms:query=passwords"),
+            Err(BrowserError::UnsupportedScheme(_))
+        ));
+        assert!(matches!(
+            sanitize_openable_url("javascript:alert(1)"),
+            Err(BrowserError::UnsupportedScheme(_))
+        ));
+        assert!(matches!(
+            sanitize_openable_url("data:text/html,<script>alert(1)</script>"),
+            Err(BrowserError::UnsupportedScheme(_))
+        ));
+        assert!(matches!(
+            sanitize_openable_url("mailto:user@example.com"),
+            Err(BrowserError::UnsupportedScheme(_))
+        ));
+        assert!(matches!(
+            sanitize_openable_url("--gpu-launcher=calc.exe"),
+            Err(BrowserError::InvalidUrl(_))
+        ));
+        assert!(matches!(
+            sanitize_openable_url("https://example.com/\n--evil"),
+            Err(BrowserError::InvalidUrl(_))
+        ));
+        assert!(matches!(
+            sanitize_openable_url("   "),
+            Err(BrowserError::EmptyUrl)
+        ));
     }
 }

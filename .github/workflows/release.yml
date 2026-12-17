@@ -73,6 +73,11 @@ jobs:
       - name: Determine release version, build number, and required-build policy
         id: plan
         shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          MANUAL_BUMP: ${{ inputs.bump }}
+          FORCE_REQUIRED: ${{ inputs.force_required }}
+          MANUAL_REASON: ${{ inputs.required_reason }}
         run: |
           $ErrorActionPreference = "Stop"
 
@@ -95,15 +100,21 @@ jobs:
           $commitSubject = (& git log -1 --pretty=%s).Trim()
           $prevTag = (& git describe --tags --abbrev=0 2>$null)
           if ($LASTEXITCODE -ne 0) { $prevTag = "" }
+          $global:LASTEXITCODE = 0
 
           $tagExists = $false
           & git rev-parse -q --verify "refs/tags/v$currentVersion" *> $null
           if ($LASTEXITCODE -eq 0) { $tagExists = $true }
+          $global:LASTEXITCODE = 0
 
-          $isManual = "${{ github.event_name }}" -eq "workflow_dispatch"
-          $manualBump = "${{ inputs.bump }}"
-          $forceRequired = "${{ inputs.force_required }}" -eq "true"
-          $manualReason = "${{ inputs.required_reason }}"
+          $isManual = $env:EVENT_NAME -eq "workflow_dispatch"
+          $manualBump = $env:MANUAL_BUMP
+          $forceRequired = $env:FORCE_REQUIRED -eq "true"
+          $manualReason = if ($null -ne $env:MANUAL_REASON) {
+            ($env:MANUAL_REASON -replace '[\r\n]+', ' ').Trim()
+          } else {
+            ""
+          }
 
           $skipByCommit = (-not $isManual) -and (
             $commitMsg -match '\[no-release\]' -or
@@ -153,7 +164,7 @@ jobs:
           $markRequired = $forceRequired -or
             ($commitMsg -match '\[required-update\]') -or
             ($commitMsg -match '(?m)^BREAKING CHANGE:') -or
-            ($commitSubject -match '^(security|[a-z]+(\([^)]+\))?!):')
+            ($commitSubject -match '^(security(\([^)]+\))?|[a-z]+(\([^)]+\))?!):')
 
           Write-Output "should_release=$($shouldRelease.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           Write-Output "did_bump=$($didBump.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -164,14 +175,15 @@ jobs:
           Write-Output "required_reason=$manualReason" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
           Write-Host "Release Plan -> should_release=$shouldRelease, version=v$nextVersion, build=$nextBuild, did_bump=$didBump, mark_required=$markRequired"
+          exit 0
 
-      - name: Refresh Cargo.lock after auto-bump
+      - name: Refresh Cargo.lock workspace version only (no third-party upgrades)
         if: steps.plan.outputs.did_bump == 'true'
-        run: cargo generate-lockfile
+        run: cargo update --workspace --offline
 
       - name: Build optimized release binaries
         if: steps.plan.outputs.should_release == 'true'
-        run: cargo build --release --bins
+        run: cargo build --release --locked --bins
 
       - name: Ensure Inno Setup 6 is installed
         if: steps.plan.outputs.should_release == 'true'
@@ -188,19 +200,25 @@ jobs:
       - name: Package installer, portable ZIP, checksums, and update manifest
         if: steps.plan.outputs.should_release == 'true'
         shell: pwsh
+        env:
+          REL_VERSION: ${{ steps.plan.outputs.version }}
+          REL_BUILD: ${{ steps.plan.outputs.build }}
+          REL_PREV_TAG: ${{ steps.plan.outputs.prev_tag }}
+          REL_MARK_REQUIRED: ${{ steps.plan.outputs.mark_required }}
+          REL_REQUIRED_REASON: ${{ steps.plan.outputs.required_reason }}
         run: |
           $argsList = @(
-            "-Version", "${{ steps.plan.outputs.version }}",
-            "-BuildNumber", "${{ steps.plan.outputs.build }}"
+            "-Version", $env:REL_VERSION,
+            "-BuildNumber", $env:REL_BUILD
           )
-          if ("${{ steps.plan.outputs.prev_tag }}" -ne "") {
-            $argsList += @("-PreviousTag", "${{ steps.plan.outputs.prev_tag }}")
+          if ($env:REL_PREV_TAG -ne "") {
+            $argsList += @("-PreviousTag", $env:REL_PREV_TAG)
           }
-          if ("${{ steps.plan.outputs.mark_required }}" -eq "true") {
+          if ($env:REL_MARK_REQUIRED -eq "true") {
             $argsList += "-MarkRequired"
           }
-          if ("${{ steps.plan.outputs.required_reason }}" -ne "") {
-            $argsList += @("-RequiredReason", "${{ steps.plan.outputs.required_reason }}")
+          if ($env:REL_REQUIRED_REASON -ne "") {
+            $argsList += @("-RequiredReason", $env:REL_REQUIRED_REASON)
           }
           & ".\scripts\package-release.ps1" @argsList
 
@@ -211,10 +229,13 @@ jobs:
       - name: Commit release metadata and push tag
         if: steps.plan.outputs.should_release == 'true'
         shell: pwsh
+        env:
+          REL_VERSION: ${{ steps.plan.outputs.version }}
+          REL_BUILD: ${{ steps.plan.outputs.build }}
         run: |
           $ErrorActionPreference = "Stop"
-          $ver = "${{ steps.plan.outputs.version }}"
-          $build = "${{ steps.plan.outputs.build }}"
+          $ver = $env:REL_VERSION
+          $build = $env:REL_BUILD
           $tag = "v$ver"
 
           git config user.name "github-actions[bot]"
@@ -234,11 +255,13 @@ jobs:
         if: steps.plan.outputs.should_release == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REL_VERSION: ${{ steps.plan.outputs.version }}
+          REL_BUILD: ${{ steps.plan.outputs.build }}
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $ver = "${{ steps.plan.outputs.version }}"
-          $build = "${{ steps.plan.outputs.build }}"
+          $ver = $env:REL_VERSION
+          $build = $env:REL_BUILD
           $tag = "v$ver"
           $setup = "dist\MyPassKey-Setup-$ver-x64.exe"
           $zip = "dist\MyPassKey-v$ver-windows-x64.zip"
