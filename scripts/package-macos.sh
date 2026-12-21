@@ -45,11 +45,14 @@ chmod +x "$APP_BUNDLE/Contents/MacOS/mypasskey" "$APP_BUNDLE/Contents/MacOS/mypa
 
 cp -R "$REPO_ROOT/browser-extension" "$APP_BUNDLE/Contents/Resources/browser-extension"
 
-# Build macOS .icns from assets/logo_256.png using built-in sips + iconutil
+# Build macOS .icns from assets/logo.png (2048x2048) using built-in sips + iconutil
 ICONSET_DIR="$DIST_DIR/AppIcon-${ARCH}.iconset"
 rm -rf "$ICONSET_DIR"
 mkdir -p "$ICONSET_DIR"
-SRC_PNG="$REPO_ROOT/assets/logo_256.png"
+SRC_PNG="$REPO_ROOT/assets/logo.png"
+if [[ ! -f "$SRC_PNG" ]]; then
+  SRC_PNG="$REPO_ROOT/assets/logo_256.png"
+fi
 sips -z 16 16     "$SRC_PNG" --out "$ICONSET_DIR/icon_16x16.png"      >/dev/null
 sips -z 32 32     "$SRC_PNG" --out "$ICONSET_DIR/icon_16x16@2x.png"   >/dev/null
 sips -z 32 32     "$SRC_PNG" --out "$ICONSET_DIR/icon_32x32.png"      >/dev/null
@@ -57,7 +60,9 @@ sips -z 64 64     "$SRC_PNG" --out "$ICONSET_DIR/icon_32x32@2x.png"   >/dev/null
 sips -z 128 128   "$SRC_PNG" --out "$ICONSET_DIR/icon_128x128.png"    >/dev/null
 sips -z 256 256   "$SRC_PNG" --out "$ICONSET_DIR/icon_128x128@2x.png" >/dev/null
 sips -z 256 256   "$SRC_PNG" --out "$ICONSET_DIR/icon_256x256.png"    >/dev/null
-cp "$SRC_PNG" "$ICONSET_DIR/icon_256x256@2x.png"
+sips -z 512 512   "$SRC_PNG" --out "$ICONSET_DIR/icon_256x256@2x.png" >/dev/null
+sips -z 512 512   "$SRC_PNG" --out "$ICONSET_DIR/icon_512x512.png"    >/dev/null
+sips -z 1024 1024 "$SRC_PNG" --out "$ICONSET_DIR/icon_512x512@2x.png" >/dev/null
 iconutil -c icns "$ICONSET_DIR" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 rm -rf "$ICONSET_DIR"
 
@@ -122,12 +127,21 @@ BROWSER EXTENSION
 - Open MyPassKey -> Settings -> Browser extension -> Register for Chrome, Edge & Firefox.
 TXT
 
-hdiutil create \
-  -volname "MyPassKey v${VERSION}" \
-  -srcfolder "$STAGE_DIR" \
-  -ov \
-  -format UDZO \
-  "$DMG_PATH"
+for attempt in 1 2 3; do
+  if hdiutil create \
+    -volname "MyPassKey v${VERSION}" \
+    -srcfolder "$STAGE_DIR" \
+    -ov \
+    -format UDZO \
+    "$DMG_PATH"; then
+    break
+  fi
+  if [[ "$attempt" -eq 3 ]]; then
+    echo "hdiutil create failed after 3 attempts" >&2
+    exit 1
+  fi
+  sleep 2
+done
 
 DMG_HASH="$(shasum -a 256 "$DMG_PATH" | awk '{print $1}')"
 printf "%s  %s\n" "$DMG_HASH" "$DMG_NAME" > "$SUMS_PATH"

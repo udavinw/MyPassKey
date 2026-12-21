@@ -1208,7 +1208,10 @@ mod tests {
             has_clipboard_secret: true,
             needs_background_tick: false,
         });
+        #[cfg(windows)]
         assert_eq!(host.hotkey_status(), HotkeyStatus::Disabled);
+        #[cfg(not(windows))]
+        assert_eq!(host.hotkey_status(), HotkeyStatus::Unsupported);
         drop(host);
     }
 
